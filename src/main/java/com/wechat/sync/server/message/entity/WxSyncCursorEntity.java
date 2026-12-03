@@ -8,7 +8,8 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_sync_cursor 行：客户端本地游标的服务端镜像（权威在客户端，服务端只读供 /v1/status 观测，
+ * wx_sync_cursor 行：客户端本地游标的服务端镜像（权威在客户端，服务端只读，供观测与
+ * 「最近同步时间」（{@code AccountService#lastSyncedTimes}），
  * SYNCH_PLAN §7.2）。uk 三元组 {@code (account, chat_username, shard)}——shard 必带（local_id 跨分片重号）；
  * 镜像只前进不后退（乱序/并发上报取较大值）。
  */

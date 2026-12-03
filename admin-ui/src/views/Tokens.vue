@@ -5,10 +5,12 @@
     <FcTabsPanel v-model="tab" :tabs="tabs">
       <template #tab-accounts>
         <FcFilterBar>
-          <FcInput v-model="kw" :placeholder="t('common.search')" clearable @enter="accPage = 1; loadAccounts()" />
+          <FcButton variant="primary" :icon="Plus" @click="openRegister">{{ t('tok.register') }}</FcButton>
+          <FcInput v-model="kw" :placeholder="t('common.search')" :aria-label="t('common.search')" clearable style="width: 260px"
+                   @enter="accPage = 1; loadAccounts()" />
         </FcFilterBar>
         <FcSection>
-          <FcTable :data="accountRows" :loading="loadingAccounts" stripe>
+          <FcTable :data="visibleAccounts" :loading="loadingAccounts" stripe>
             <el-table-column prop="account" :label="t('tok.account')" min-width="200" show-overflow-tooltip />
             <el-table-column prop="wxid" :label="t('tok.wxid')" min-width="160" show-overflow-tooltip />
             <el-table-column prop="hostname" :label="t('tok.hostname')" width="140" />
@@ -21,7 +23,7 @@
             <el-table-column :label="t('col.actions')" fixed="right" width="170">
               <template #default="{ row }">
                 <FcButton variant="text" size="sm" @click="openIssue(row.account)">{{ t('tok.issueToken') }}</FcButton>
-                <FcButton variant="text" size="sm" color="danger" @click="onDeleteAccount(row)">{{ t('common.delete') }}</FcButton>
+                <FcButton variant="text" size="sm" type="danger" @click="onDeleteAccount(row)">{{ t('common.delete') }}</FcButton>
               </template>
             </el-table-column>
           </FcTable>
@@ -38,7 +40,7 @@
           <FcTable :data="codeRows" :loading="loadingCodes" stripe>
             <el-table-column prop="id" label="ID" width="80" />
             <el-table-column prop="label" :label="t('tok.label')" min-width="120" show-overflow-tooltip />
-            <el-table-column prop="account" :label="t('tok.preBind')" min-width="180" show-overflow-tooltip />
+            <el-table-column prop="pre_bound_account" :label="t('tok.preBind')" min-width="180" show-overflow-tooltip />
             <el-table-column :label="t('tok.expiresAt')" width="170">
               <template #default="{ row }">{{ fmt(row.expires_at) }}</template>
             </el-table-column>
@@ -48,9 +50,15 @@
             <el-table-column :label="t('tok.usedAt')" width="170">
               <template #default="{ row }">{{ fmt(row.used_at) }}</template>
             </el-table-column>
+            <el-table-column :label="t('col.status')" width="90">
+              <template #default="{ row }">
+                <FcTag :color="regCodeState(row).color" size="sm">{{ regCodeState(row).text }}</FcTag>
+              </template>
+            </el-table-column>
             <el-table-column :label="t('col.actions')" fixed="right" width="90">
               <template #default="{ row }">
-                <FcButton variant="text" size="sm" color="danger" @click="onRevoke(row)">{{ t('common.revoke') }}</FcButton>
+                <FcButton v-if="regCodeState(row).value === 'active'" variant="text" size="sm" type="danger"
+                          @click="onRevoke(row)">{{ t('common.revoke') }}</FcButton>
               </template>
             </el-table-column>
           </FcTable>
@@ -82,7 +90,7 @@
 
     <!-- 签发参数 -->
     <FcDialog v-model:open="issueFormOpen" :title="t('tok.issueToken')" width="460px" append-to-body>
-      <el-form :model="issueForm" label-width="120px">
+      <el-form :model="issueForm" v-bind="issueLayout">
         <FcFormItem :label="t('tok.ttl')">
           <FcSelect v-model="issueForm.ttl" :options="ttlOptions" style="width: 100%" />
         </FcFormItem>
@@ -95,12 +103,12 @@
 
     <!-- 注册账号 -->
     <FcDialog v-model:open="registerOpen" :title="t('tok.register')" width="460px" append-to-body>
-      <el-form :model="registerForm" label-width="140px">
+      <el-form :model="registerForm" v-bind="registerLayout">
         <FcFormItem :label="t('tok.account')" required>
           <FcInput v-model="registerForm.account" placeholder="wxid_xxx_8316" />
         </FcFormItem>
-        <FcFormItem :label="t('tok.hostnameField')">
-          <FcInput v-model="registerForm.hostname" />
+        <FcFormItem :label="t('tok.wxid')">
+          <FcInput v-model="registerForm.wxid" :placeholder="t('tok.wxidPh')" />
         </FcFormItem>
       </el-form>
       <template #footer>
@@ -111,7 +119,7 @@
 
     <!-- 签发注册码 -->
     <FcDialog v-model:open="codeOpen" :title="t('common.create')" width="460px" append-to-body>
-      <el-form :model="codeForm" label-width="170px">
+      <el-form :model="codeForm" v-bind="codeLayout">
         <FcFormItem :label="t('tok.label')">
           <FcInput v-model="codeForm.label" maxlength="64" />
         </FcFormItem>
@@ -146,18 +154,22 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import {
   FcSectionHeader, FcSection, FcFilterBar, FcTable, FcButton, FcPagination,
-  FcTabsPanel, FcDialog, FcFormItem, FcInput, FcSelect,
+  FcTabsPanel, FcDialog, FcFormItem, FcInput, FcSelect, FcTag,
 } from '@/components/sdk'
-import { get, post, del } from '@/api/client'
+import { requestData, errorText } from '@/api/msg'
+import { useFormLayout, confirmAction, fmtTime as fmt } from '@/composables'
 import type { PageVO, AccountVO, AccountTokenVO, RegCodeVO, RegCodeIssueVO } from '@/api/types'
 
 const { t } = useI18n()
+const issueLayout = useFormLayout('120px')
+const registerLayout = useFormLayout('140px')
+const codeLayout = useFormLayout('170px')
 const tab = ref('accounts')
 const tabs = [
   { value: 'accounts', label: t('tok.accounts') },
@@ -184,7 +196,7 @@ const ttlOptions = [
   { label: t('tok.ttl90d'), value: 7776000 },
 ]
 const registerOpen = ref(false)
-const registerForm = ref({ account: '', hostname: '' })
+const registerForm = ref({ account: '', wxid: '' })
 
 // ---- 注册码 ----
 const codeRows = ref<RegCodeVO[]>([])
@@ -197,7 +209,6 @@ const codeForm = ref({ label: '', account: '', expiresHours: undefined as number
 const codeResultOpen = ref(false)
 const issuedCode = ref<RegCodeIssueVO | null>(null)
 
-function fmt(v?: string) { return v ? v.replace('T', ' ').slice(0, 19) : '—' }
 async function copy(text: string) {
   try { await navigator.clipboard.writeText(text); ElMessage.success(t('common.copied')) } catch { /* ignore */ }
 }
@@ -205,14 +216,12 @@ async function copy(text: string) {
 async function loadAccounts() {
   loadingAccounts.value = true
   try {
-    const q = new URLSearchParams({ page: String(accPage.value), pageSize: String(accPageSize.value) })
-    const data = await get<PageVO<AccountVO>>(`/v1/accounts?${q}`)
-    accountRows.value = kw.value
-      ? data.list.filter((r) => (r.account || '').includes(kw.value))
-      : data.list
-    accTotal.value = data.total
-  } catch {
-    ElMessage.error(t('err.reqFail'))
+    const data = await requestData<PageVO<AccountVO>>('account.list',
+      { page: accPage.value, page_size: accPageSize.value })
+    accountRows.value = data.list ?? []
+    accTotal.value = Number(data.total)
+  } catch (e) {
+    ElMessage.error(errorText(e))
   } finally {
     loadingAccounts.value = false
   }
@@ -221,15 +230,22 @@ async function loadAccounts() {
 async function loadCodes() {
   loadingCodes.value = true
   try {
-    const data = await get<PageVO<RegCodeVO>>(`/v1/reg-codes?page=${codePage.value}&pageSize=${codePageSize.value}`)
-    codeRows.value = data.list
-    codeTotal.value = data.total
-  } catch {
-    ElMessage.error(t('err.reqFail'))
+    const data = await requestData<PageVO<RegCodeVO>>('reg_code.list',
+      { page: codePage.value, page_size: codePageSize.value })
+    codeRows.value = data.list ?? []
+    codeTotal.value = Number(data.total)
+  } catch (e) {
+    ElMessage.error(errorText(e))
   } finally {
     loadingCodes.value = false
   }
 }
+
+// 搜索框即时过滤当前页（与其它页一致）；回车照旧回到第 1 页重取
+const visibleAccounts = computed(() => {
+  const k = kw.value.trim().toLowerCase()
+  return k ? accountRows.value.filter((r) => JSON.stringify(r).toLowerCase().includes(k)) : accountRows.value
+})
 
 function openIssue(account: string) {
   issueTarget.value = account
@@ -240,49 +256,67 @@ function openIssue(account: string) {
 async function onIssue() {
   saving.value = true
   try {
-    const res = await post<AccountTokenVO>(`/v1/accounts/${issueTarget.value}/tokens`, { ttl_seconds: issueForm.value.ttl })
+    const res = await requestData<AccountTokenVO>('token.issue',
+      { account: issueTarget.value, ttl_seconds: issueForm.value.ttl })
     issued.value = res
     issueFormOpen.value = false
     issueOpen.value = true
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   } finally {
     saving.value = false
   }
+}
+
+function openRegister() {
+  registerForm.value = { account: '', wxid: '' }
+  registerOpen.value = true
 }
 
 async function onRegister() {
   if (!registerForm.value.account.trim()) return
   saving.value = true
   try {
-    await post('/v1/accounts', {
+    await requestData('account.create', {
       account: registerForm.value.account.trim(),
-      hostname: registerForm.value.hostname || undefined,
+      wxid: registerForm.value.wxid.trim() || undefined,
     })
     registerOpen.value = false
-    ElMessage.success(t('tok.register'))
+    ElMessage.success(t('tok.registerOk', { account: registerForm.value.account.trim() }))
+    registerForm.value = { account: '', wxid: '' }
     await loadAccounts()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   } finally {
     saving.value = false
   }
 }
 
 async function onDeleteAccount(row: AccountVO) {
+  if (!(await confirmAction(t('tok.deleteAccount'), t('tok.deleteAccountConfirm', { account: row.account }), t('common.delete')))) return
   try {
-    await del(`/v1/accounts/${row.account}`)
+    await requestData('account.delete', { account: row.account })
     ElMessage.success(t('tok.accountDeleted'))
     await loadAccounts()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
+}
+
+/** 注册码的状态由现有字段推出：作废（软删）> 已使用 > 已过期 > 有效。 */
+function regCodeState(row: RegCodeVO): { value: 'active' | 'used' | 'expired' | 'revoked'; color: 'primary' | 'success' | 'warning' | 'gray'; text: string } {
+  if (row.is_deleted === 1) return { value: 'revoked', color: 'gray', text: t('tok.codeRevoked') }
+  if (row.used_at || row.used_by) return { value: 'used', color: 'success', text: t('tok.codeUsed') }
+  if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
+    return { value: 'expired', color: 'warning', text: t('tok.codeExpired') }
+  }
+  return { value: 'active', color: 'primary', text: t('tok.codeActive') }
 }
 
 async function onIssueCode() {
   saving.value = true
   try {
-    const res = await post<RegCodeIssueVO>('/v1/reg-codes', {
+    const res = await requestData<RegCodeIssueVO>('reg_code.issue', {
       label: codeForm.value.label || undefined,
       account: codeForm.value.account || undefined,
       expires_hours: codeForm.value.expiresHours || undefined,
@@ -293,19 +327,20 @@ async function onIssueCode() {
     codeForm.value = { label: '', account: '', expiresHours: undefined }
     await loadCodes()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   } finally {
     saving.value = false
   }
 }
 
 async function onRevoke(row: RegCodeVO) {
+  if (!(await confirmAction(t('tok.revokeCode'), t('tok.revokeCodeConfirm', { id: row.id }), t('common.revoke')))) return
   try {
-    await del(`/v1/reg-codes/${row.id}`)
+    await requestData('reg_code.revoke', { reg_code_id: row.id })
     ElMessage.success(t('tok.revokedOk'))
     await loadCodes()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
 }
 

@@ -1,0 +1,501 @@
+[ {
+  "type" : "account.create",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "account",
+    "code" : "REQUIRED_MISSING",
+    "message" : "account 不能为空"
+  } ]
+}, {
+  "type" : "account.create",
+  "code" : 10401,
+  "message" : "账号已注册: wxid_msgit_c_<UID>",
+  "error" : null
+}, {
+  "type" : "account.create",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "account",
+    "code" : "OUT_OF_RANGE",
+    "message" : "account 长度不能超过 64",
+    "rejectedValue" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+  } ]
+}, {
+  "type" : "account.delete",
+  "code" : 10400,
+  "message" : "账号不存在: wxid_msgit_ghost_<UID>",
+  "error" : null
+}, {
+  "type" : "token.issue",
+  "code" : 10400,
+  "message" : "账号不存在: wxid_msgit_ghost_<UID>",
+  "error" : null
+}, {
+  "type" : "token.issue",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "ttlSeconds",
+    "code" : "OUT_OF_RANGE",
+    "message" : "ttl_seconds 最小 60 秒",
+    "rejectedValue" : 10
+  } ]
+}, {
+  "type" : "token.issue",
+  "code" : 10103,
+  "message" : "请求体格式错误或缺失",
+  "error" : null
+}, {
+  "type" : "account.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "account.list",
+  "code" : 10102,
+  "message" : "参数 [page_size] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "account.get",
+  "code" : 10400,
+  "message" : "账号不存在: wxid_msgit_ghost_<UID>",
+  "error" : null
+}, {
+  "type" : "reg_code.issue",
+  "code" : 10103,
+  "message" : "请求体格式错误或缺失",
+  "error" : null
+}, {
+  "type" : "reg_code.revoke",
+  "code" : 10400,
+  "message" : "注册码不存在: 999999",
+  "error" : null
+}, {
+  "type" : "reg_code.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "task.create",
+  "code" : 10102,
+  "message" : "未知 task_type: NOPE",
+  "error" : null
+}, {
+  "type" : "task.create",
+  "code" : 10601,
+  "message" : "账号未在服务端注册: wxid_msgit_ghost_<UID>",
+  "error" : null
+}, {
+  "type" : "task.create",
+  "code" : 10102,
+  "message" : "payload 不是合法 JSON: Unrecognized token 'not': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')\n at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 1]",
+  "error" : null
+}, {
+  "type" : "task.create",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "taskType",
+    "code" : "REQUIRED_MISSING",
+    "message" : "must not be blank"
+  } ]
+}, {
+  "type" : "task.create",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "account",
+    "code" : "REQUIRED_MISSING",
+    "message" : "must not be blank"
+  }, {
+    "field" : "taskType",
+    "code" : "REQUIRED_MISSING",
+    "message" : "must not be blank"
+  } ]
+}, {
+  "type" : "task.cancel",
+  "code" : 10102,
+  "message" : "task_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "task.cancel",
+  "code" : 10400,
+  "message" : "任务不存在: 999999999",
+  "error" : null
+}, {
+  "type" : "task.reset",
+  "code" : 10400,
+  "message" : "任务不存在: 999999999",
+  "error" : null
+}, {
+  "type" : "task.reset",
+  "code" : 10402,
+  "message" : "仅 DEAD 任务可重置: SUCCEEDED",
+  "error" : null
+}, {
+  "type" : "task.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "task.list",
+  "code" : 10102,
+  "message" : "参数 [page_size] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "task_run.list",
+  "code" : 10102,
+  "message" : "task_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "task_run.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "schedule.create",
+  "code" : 10102,
+  "message" : "interval_seconds 与 daily_at 二选一",
+  "error" : null
+}, {
+  "type" : "schedule.create",
+  "code" : 10102,
+  "message" : "SEND_MESSAGE 不支持计划（v1 仅手工派发）",
+  "error" : null
+}, {
+  "type" : "schedule.create",
+  "code" : 10102,
+  "message" : "payload 不是合法 JSON: Unrecognized token 'not': was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')\n at [Source: REDACTED (`StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION` disabled); line: 1, column: 1]",
+  "error" : null
+}, {
+  "type" : "schedule.create",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "taskType",
+    "code" : "REQUIRED_MISSING",
+    "message" : "must not be blank"
+  } ]
+}, {
+  "type" : "schedule.create",
+  "code" : 10103,
+  "message" : "请求体格式错误或缺失",
+  "error" : null
+}, {
+  "type" : "schedule.get",
+  "code" : 10102,
+  "message" : "task_schedule_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "schedule.get",
+  "code" : 10400,
+  "message" : "计划不存在: 999999999",
+  "error" : null
+}, {
+  "type" : "schedule.update",
+  "code" : 10400,
+  "message" : "计划不存在: 999999999",
+  "error" : null
+}, {
+  "type" : "schedule.update",
+  "code" : 10101,
+  "message" : "至少提供一个可更新字段",
+  "error" : null
+}, {
+  "type" : "consumer.create",
+  "code" : 10101,
+  "message" : "name 必填",
+  "error" : null
+}, {
+  "type" : "consumer.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "consumer.delete",
+  "code" : 10102,
+  "message" : "consumer_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "consumer.delete",
+  "code" : 10400,
+  "message" : "消费者不存在或已软删: 999999",
+  "error" : null
+}, {
+  "type" : "subscription.create",
+  "code" : 10605,
+  "message" : "消费者不存在或已软删: 999",
+  "error" : null
+}, {
+  "type" : "subscription.create",
+  "code" : 10604,
+  "message" : "订阅 filter 非法: 未知 filter 键: nope",
+  "error" : null
+}, {
+  "type" : "subscription.create",
+  "code" : 10102,
+  "message" : "consumer_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "subscription.update",
+  "code" : 10605,
+  "message" : "订阅不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "subscription.update",
+  "code" : 10101,
+  "message" : "至少提供一个可更新字段",
+  "error" : null
+}, {
+  "type" : "subscription.update",
+  "code" : 10102,
+  "message" : "visible_seconds 必须 1..86400: 0",
+  "error" : null
+}, {
+  "type" : "subscription.delete",
+  "code" : 10605,
+  "message" : "订阅不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "subscription.get",
+  "code" : 10605,
+  "message" : "订阅不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "subscription.list",
+  "code" : 10102,
+  "message" : "consumer_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "subscription.list",
+  "code" : 10102,
+  "message" : "参数 [enabled] 类型不匹配，需要类型: Integer",
+  "error" : null
+}, {
+  "type" : "delivery.list",
+  "code" : 0,
+  "message" : "操作成功",
+  "error" : null
+}, {
+  "type" : "delivery.list",
+  "code" : 10102,
+  "message" : "status 只允许 DEAD/DELIVERED/DISPATCHED/PENDING: WEIRD",
+  "error" : null
+}, {
+  "type" : "delivery.requeue_dead",
+  "code" : 10605,
+  "message" : "订阅不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "delivery.redeliver",
+  "code" : 10605,
+  "message" : "投递行不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "delivery.redeliver",
+  "code" : 10102,
+  "message" : "delivery_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "message.list",
+  "code" : 10101,
+  "message" : "chat_username 必填",
+  "error" : [ {
+    "field" : "chat_username",
+    "code" : "PARAM_MISSING",
+    "message" : "chat_username 必填"
+  } ]
+}, {
+  "type" : "task.cancel",
+  "code" : 10101,
+  "message" : "task_id 必填",
+  "error" : [ {
+    "field" : "task_id",
+    "code" : "PARAM_MISSING",
+    "message" : "task_id 必填"
+  } ]
+}, {
+  "type" : "schedule.get",
+  "code" : 10101,
+  "message" : "task_schedule_id 必填",
+  "error" : [ {
+    "field" : "task_schedule_id",
+    "code" : "PARAM_MISSING",
+    "message" : "task_schedule_id 必填"
+  } ]
+}, {
+  "type" : "consumer.delete",
+  "code" : 10101,
+  "message" : "consumer_id 必填",
+  "error" : [ {
+    "field" : "consumer_id",
+    "code" : "PARAM_MISSING",
+    "message" : "consumer_id 必填"
+  } ]
+}, {
+  "type" : "delivery.redeliver",
+  "code" : 10101,
+  "message" : "delivery_id 必填",
+  "error" : [ {
+    "field" : "delivery_id",
+    "code" : "PARAM_MISSING",
+    "message" : "delivery_id 必填"
+  } ]
+}, {
+  "type" : "chat.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "chat.list",
+  "code" : 10102,
+  "message" : "参数 [is_group] 类型不匹配，需要类型: Boolean",
+  "error" : null
+}, {
+  "type" : "message.list",
+  "code" : 10102,
+  "message" : "参数 [limit] 类型不匹配，需要类型: Integer",
+  "error" : null
+}, {
+  "type" : "message.search",
+  "code" : 10100,
+  "message" : "请求参数错误",
+  "error" : [ {
+    "field" : "q",
+    "code" : "OUT_OF_RANGE",
+    "message" : "size must be between 0 and 256",
+    "rejectedValue" : "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx..."
+  } ]
+}, {
+  "type" : "message.get",
+  "code" : 10102,
+  "message" : "message_id 必须是数字 id: abc",
+  "error" : [ {
+    "field" : "message_id",
+    "code" : "FORMAT_INVALID",
+    "message" : "必须是十进制数字 id",
+    "rejectedValue" : "abc"
+  } ]
+}, {
+  "type" : "message.get",
+  "code" : 10400,
+  "message" : "消息不存在: 999999999999",
+  "error" : null
+}, {
+  "type" : "contact.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "contact.list",
+  "code" : 10102,
+  "message" : "keyword 最多 64 个字符",
+  "error" : [ {
+    "field" : "keyword",
+    "code" : "FORMAT_INVALID",
+    "message" : "keyword 最多 64 个字符",
+    "rejectedValue" : 65
+  } ]
+}, {
+  "type" : "contact.list",
+  "code" : 10102,
+  "message" : "usernames 里的用户名最多 64 位",
+  "error" : [ {
+    "field" : "usernames",
+    "code" : "FORMAT_INVALID",
+    "message" : "usernames 里的用户名最多 64 位",
+    "rejectedValue" : 65
+  } ]
+}, {
+  "type" : "contact.list",
+  "code" : 10102,
+  "message" : "usernames 一次最多 200 个",
+  "error" : [ {
+    "field" : "usernames",
+    "code" : "FORMAT_INVALID",
+    "message" : "usernames 一次最多 200 个",
+    "rejectedValue" : 201
+  } ]
+}, {
+  "type" : "group_member.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "attachment.get",
+  "code" : 10102,
+  "message" : "attachment_id 必须是数字 id: abc",
+  "error" : [ {
+    "field" : "attachment_id",
+    "code" : "FORMAT_INVALID",
+    "message" : "必须是十进制数字 id",
+    "rejectedValue" : "abc"
+  } ]
+}, {
+  "type" : "attachment.get",
+  "code" : 10400,
+  "message" : "附件不存在: 999999999",
+  "error" : null
+}, {
+  "type" : "statistic.dedup",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "statistic.daily",
+  "code" : 10102,
+  "message" : "days 必须在 1~90",
+  "error" : [ {
+    "field" : "days",
+    "code" : "FORMAT_INVALID",
+    "message" : "days 必须在 1~90",
+    "rejectedValue" : 0
+  } ]
+}, {
+  "type" : "statistic.daily",
+  "code" : 10102,
+  "message" : "days 必须在 1~90",
+  "error" : [ {
+    "field" : "days",
+    "code" : "FORMAT_INVALID",
+    "message" : "days 必须在 1~90",
+    "rejectedValue" : 91
+  } ]
+}, {
+  "type" : "statistic.daily",
+  "code" : 10102,
+  "message" : "参数 [days] 类型不匹配，需要类型: Integer",
+  "error" : null
+}, {
+  "type" : "statistic.daily",
+  "code" : 10102,
+  "message" : "tz_offset_minutes 必须在 -840~840",
+  "error" : [ {
+    "field" : "tz_offset_minutes",
+    "code" : "FORMAT_INVALID",
+    "message" : "tz_offset_minutes 必须在 -840~840",
+    "rejectedValue" : 999
+  } ]
+}, {
+  "type" : "ingest_batch.list",
+  "code" : 10102,
+  "message" : "参数 [page] 类型不匹配，需要类型: long",
+  "error" : null
+}, {
+  "type" : "status.get",
+  "code" : 0,
+  "message" : "操作成功",
+  "error" : null
+}, {
+  "type" : "blob.get",
+  "code" : 10102,
+  "message" : "sha256 必须为 64 位十六进制: abc",
+  "error" : null
+}, {
+  "type" : "blob.get",
+  "code" : 10400,
+  "message" : "blob 不存在: <ID:missing_blob>",
+  "error" : null
+} ]

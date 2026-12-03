@@ -1,0 +1,43 @@
+// =====================================================================
+// styles/contrast.scss —— 文字对比度补到 WCAG AA（正文 4.5:1，大字 3:1）
+//
+// SDK 组件的颜色写在各自的 scoped 样式里、取自 --app-* 令牌；令牌那头能解决的都在
+// app-aliases.scss / _themes.scss 里解决了（EP 主色跟随品牌、三 / 四级文字色调深、
+// 占位符、语义色分「底色档 / 文字档」）。剩下这几处是组件直接拿品牌主色或语义色的
+// 底色档当文字色用，按 SDK §6.3 的约定在项目侧压过去（双类名，必要时带 html[data-brand]
+// 前缀；颜色仍全部走令牌），不改 sdk 目录里的组件。
+//
+// 逐页、逐品牌实测：admin-ui/scripts/a11y-check.mjs。
+// =====================================================================
+
+html[data-brand] {
+  // 标签 / 状态徽标（浅底）：字用「文字档」语义色，底照旧是语义色的 12% 浅底。实底变体不动。
+  .fc-tag.fc-tag:not(.is-solid),
+  .fc-status-badge.fc-status-badge:not(.is-solid) {
+    &.color-primary, &.tone-processing { color: var(--app-primary-text); }
+    &.color-gray, &.tone-neutral { color: var(--app-info-text); }
+    &.color-success, &.tone-success { color: var(--app-success-text); }
+    &.color-warning, &.tone-pending { color: var(--app-warning-text); }
+    &.color-danger, &.tone-error { color: var(--app-danger-text); }
+  }
+
+  // 页签（FcTabsPanel）：当前项的主色、未选中项的次要文字色都落在页面底色上，各品牌这两档常常不够深
+  .fc-tab.fc-tab { color: var(--app-text-tertiary); }
+  .fc-tab.fc-tab.active { color: var(--app-primary-text); }
+
+  // 分段控件（FcSegmented）：选中项的字是主色，浅色下多数品牌不到 4.5:1，深色下又太暗
+  .fc-segmented__item.fc-segmented__item.is-active { color: var(--app-primary-text); }
+
+  // 危险按钮的实底（确认框里的「删除 / 作废 / 取消任务」）：白字要压得住，两种配色下都是深红
+  .fc-button.fc-button.variant-danger:not(.is-text-like):not(.is-plain) {
+    background: var(--app-danger-fill);
+    border-color: var(--app-danger-fill);
+    color: #fff;
+  }
+
+  // 分页条里「跳到第几页」的输入框：SDK 的 FcPagination 把输入框的外框固定成分隔线的颜色（压过了 EP 的聚焦态），
+  // 键盘聚焦时看不出焦点在哪。补回聚焦时的描边
+  .fc-pagination .el-pagination__jump .el-input__wrapper.is-focus {
+    box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+  }
+}

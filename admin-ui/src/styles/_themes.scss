@@ -36,7 +36,7 @@ html[data-theme='dark'] {
   --el-text-color-primary: #f3f4f6;
   --el-text-color-regular: #d1d5db;
   --el-text-color-secondary: #9ca3af;
-  --el-text-color-placeholder: #6b7280;
+  --el-text-color-placeholder: var(--app-text-tertiary);
   --el-border-color: #374151;
   --el-border-color-light: #374151;
   --el-border-color-lighter: #374151;
@@ -74,7 +74,7 @@ html[data-theme='orange-black'] {
   --el-text-color-primary: #f5f0e8;
   --el-text-color-regular: #d8cfc2;
   --el-text-color-secondary: #a89e8f;
-  --el-text-color-placeholder: #6b6156;
+  --el-text-color-placeholder: var(--app-text-tertiary);
   --el-border-color: #3a2f24;
   --el-border-color-light: #3a2f24;
   --el-border-color-lighter: #3a2f24;
@@ -82,13 +82,37 @@ html[data-theme='orange-black'] {
   --el-mask-color: rgba(0, 0, 0, 0.6);
 }
 
-// ---- EP 主色跟随品牌（三种主题下都生效）----
-html {
-  --el-color-primary: var(--brand-primary);
-  --el-color-primary-light-3: var(--brand-primary-dark, var(--brand-primary));
-  --el-color-primary-light-5: color-mix(in srgb, var(--brand-primary) 50%, white);
-  --el-color-primary-light-7: color-mix(in srgb, var(--brand-primary) 30%, white);
-  --el-color-primary-light-8: color-mix(in srgb, var(--brand-primary) 20%, white);
-  --el-color-primary-light-9: color-mix(in srgb, var(--brand-primary) 10%, white);
-  --el-color-primary-dark-2: var(--brand-primary-dark, var(--brand-primary));
+// ---- 暗色下的「文字档」语义色：暗底上要亮一档才看得清（浅色值见 app-aliases.scss）----
+html[data-theme='dark'],
+html[data-theme='orange-black'] {
+  --app-primary-text: var(--brand-primary-lighter, var(--brand-primary));
+  --app-success-text: #4ade80;
+  --app-warning-text: #fbbf24;
+  --app-danger-text: #fca5a5;
+  --app-color-danger: #fca5a5;
+}
+
+// ---- EP 的颜色令牌跟随品牌（三种主题下都生效）----
+// 选择器必须是 :root / html[data-brand]，不能写成 html：EP 自己是在 :root 上定义这些变量的，特异度比 html 高，
+// 写成 html 压不过它——主色会一直停在 EP 默认的 #409eff，文字钮、侧栏当前项、聚焦边框都不跟品牌走。
+// 主色取「文字档」(--app-primary-text)：EP 主要拿它当文字色和聚焦色用，品牌主色本身在浅色下常常不够深
+// （橙、浅蓝、绿都不到 4.5:1）。实底的主按钮由 FcButton 自己上品牌主色，不受这里影响。
+:root,
+html[data-brand] {
+  --el-color-primary: var(--app-primary-text);
+  --el-color-primary-light-3: color-mix(in srgb, var(--el-color-primary) 70%, var(--el-bg-color));
+  --el-color-primary-light-5: color-mix(in srgb, var(--el-color-primary) 50%, var(--el-bg-color));
+  --el-color-primary-light-7: color-mix(in srgb, var(--el-color-primary) 30%, var(--el-bg-color));
+  --el-color-primary-light-8: color-mix(in srgb, var(--el-color-primary) 20%, var(--el-bg-color));
+  --el-color-primary-light-9: color-mix(in srgb, var(--el-color-primary) 10%, var(--el-bg-color));
+  --el-color-primary-dark-2: color-mix(in srgb, var(--el-color-primary) 80%, black);
+  --el-color-danger: var(--app-danger-text);
+  --el-color-danger-light-3: color-mix(in srgb, var(--el-color-danger) 70%, var(--el-bg-color));
+  --el-color-danger-light-5: color-mix(in srgb, var(--el-color-danger) 50%, var(--el-bg-color));
+  --el-color-danger-light-7: color-mix(in srgb, var(--el-color-danger) 30%, var(--el-bg-color));
+  --el-color-danger-light-8: color-mix(in srgb, var(--el-color-danger) 20%, var(--el-bg-color));
+  --el-color-danger-light-9: color-mix(in srgb, var(--el-color-danger) 10%, var(--el-bg-color));
+  --el-text-color-secondary: var(--app-text-secondary);
+  --el-text-color-placeholder: var(--app-text-tertiary);
+  --el-color-info: var(--app-text-secondary);          // EP 拿它画输入框右下角的「已输入 / 上限」字数
 }

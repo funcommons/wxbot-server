@@ -22,6 +22,7 @@ import com.wechat.sync.server.message.mapper.WxMessageAttachmentMapper;
 import com.wechat.sync.server.message.mapper.WxMessageMapper;
 import com.wechat.sync.server.message.mapper.WxMessageSourceRelMapper;
 import com.wechat.sync.server.message.mapper.WxSyncCursorMapper;
+import com.wechat.sync.server.msg.event.DomainEvents;
 import com.wechat.sync.server.subscription.service.SubscriptionMatcher;
 import com.wechat.sync.server.subscription.service.SubscriptionTrigger;
 import fun.commons.framework4j.api.ApiCode;
@@ -46,7 +47,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 消息批 ingest：POST /v1/reports/messages 落库（API_DESIGN §4.2 / SYNCH_PLAN §4 + §6.4）——去重核心。
+ * 消息批 ingest：{@code message.report} 落库（API_DESIGN §4.2 / SYNCH_PLAN §4 + §6.4）——去重核心。
  *
  * <p>事务边界 = 一个 (account, chat) 批：编程式 {@link TransactionTemplate} 逐 chat 开事务，<strong>整 chat
  * 批原子、chat 间独立</strong>（一个 chat 落库失败只把该 chat 消息记入 error[]，其余 chat 照常提交）。
@@ -54,7 +55,7 @@ import java.util.regex.Pattern;
  * 附件元数据 upsert → 游标镜像 → seen_accounts 反算。
  *
  * <p>结果码（§4.2）：全部成功 → 0；部分失败 → 10700（data.results 只含成功条目，error[] 列失败字段）；
- * 整批无一条合法 → 10100（data=null）。校验分级：account 缺失 10101（Controller 先于绑定校验）、
+ * 整批无一条合法 → 10100（data=null）。校验分级：account 缺失 10101（处理器先于绑定校验）、
  * 元素必填/格式 10102、整批 chats 空 10100——三者响应均带 {@code error[]}（field + value，§2.1）。
  *
  * <p>并发取舍（SYNCH_PLAN §8）：多客户端同时上报靠 dedup_key UNIQUE 与来源行四元组 uk 兜住，不做分布式锁——
@@ -105,8 +106,15 @@ public class MessagesIngestService {
     private SubscriptionTrigger subscriptionTrigger;
 
     /**
-     * 入口：绑定校验在 Controller 已做完（10300/10601），这里只做参数校验 + 逐 chat 事务落库 + 批次日志。
-     * 返回错误清单与 data，由 Controller 决定信封（0 / 10700 / 10100）。
+     * 领域事件出口（消息入库 → 事件流 {@code message.created}；可选依赖）。字段注入的理由同上：
+     * 既有单测直接 {@code new} 本类，缺省 null 零行为（守卫见 {@link #publishMessageEvents}）。
+     */
+    @Autowired(required = false)
+    private DomainEvents domainEvents;
+
+    /**
+     * 入口：绑定校验在处理器已做完（10300/10601），这里只做参数校验 + 逐 chat 事务落库 + 批次日志。
+     * 返回错误清单与 data，由处理器决定信封（0 / 10700 / 10100）。
      */
     public IngestOutcome ingest(MessagesReportRequest request) {
         String account = requireAccount(request.account());
@@ -165,8 +173,24 @@ public class MessagesIngestService {
         }
         mirrorCursor(account, chatUsername, cursor);
         recomputeSeenAccounts(outcome.touchedIds);
+        // 先 message.created 再入队：事件流里的因果次序是「消息先出现，投递行随后出现」
+        publishMessageEvents(outcome.inserted);
         triggerSubscriptions(account, outcome.inserted);
         return outcome;
+    }
+
+    /**
+     * 事件流钩子（MESSAGE_API_DESIGN §5.5 {@code message.created}，阶段 3）：<b>同一 chat 事务内</b>
+     * 对「本批真正 INSERT 的新消息」落事件（发件箱，与消息原子提交——零丢失窗口）；历史回填
+     * （create_time 偏旧）由 {@link DomainEvents} 侧过滤，不产生事件。失败口径同订阅触发钩子：
+     * 只影响实时刷新，不回滚消息事务。
+     */
+    private void publishMessageEvents(List<SubscriptionMatcher.IncomingMessage> inserted) {
+        if (domainEvents == null || inserted.isEmpty()) {
+            return;
+        }
+        domainEvents.messagesCreated(inserted.stream()
+                .map(SubscriptionMatcher.IncomingMessage::messageId).toList());
     }
 
     /**
@@ -206,7 +230,7 @@ public class MessagesIngestService {
      *
      * <p>结果码：INSERT → inserted；fb→srv 补键合并 → merged；其余命中 → 覆盖观测字段
      * （is_revoked / body，保留 created_at / id），action=unchanged（契约只有 inserted|unchanged|merged
-     * 三值，撤回传播不单列，客户端可经 /v1/messages/{id} 读到）。
+     * 三值，撤回传播不单列，客户端可经 {@code message.get} 读到）。
      */
     private long upsertMessage(String account, String chatUsername, ValidMessage vm, ChatOutcome outcome) {
         WxMessageEntity existing = selectByDedupKey(vm.dedupKey());
@@ -445,7 +469,8 @@ public class MessagesIngestService {
             cursorMapper.insert(row);
             return;
         }
-        // 镜像只前进不后退（乱序/并发上报取较大值），last_sync_at 每批刷新供 /v1/status 观测
+        // 镜像只前进不后退（乱序/并发上报取较大值）；last_sync_at 每批刷新——对外的账号「最近同步时间」
+        // （account.get / status.get）就是从这里取各账号的最大值（AccountService#lastSyncedTimes）
         cursorMapper.update(null, new LambdaUpdateWrapper<WxSyncCursorEntity>()
                 .eq(WxSyncCursorEntity::getId, existing.getId())
                 .set(WxSyncCursorEntity::getMaxLocalId,
@@ -621,7 +646,7 @@ public class MessagesIngestService {
         return new ApiException(apiCode, message, List.of(ApiError.of(field, errorCode, message, rejectedValue)));
     }
 
-    /** 10101：顶层 account 缺失。public：Controller 须在绑定校验（10300）前先调（次序不能反）。 */
+    /** 10101：顶层 account 缺失。public：处理器须在绑定校验（10300）前先调（次序不能反）。 */
     public String requireAccount(String account) {
         String trimmed = trimToNull(account);
         if (trimmed == null) {
@@ -705,7 +730,7 @@ public class MessagesIngestService {
 
     // ==================== 内部类型 ====================
 
-    /** ingest 产出：错误清单 + data（Controller 据此挑信封：errors 空 → 0，data.results 空 → 10100，否则 10700）。 */
+    /** ingest 产出：错误清单 + data（处理器据此挑信封：errors 空 → 0，data.results 空 → 10100，否则 10700）。 */
     public record IngestOutcome(List<ApiError> errors, MessagesIngestVO data) {
     }
 

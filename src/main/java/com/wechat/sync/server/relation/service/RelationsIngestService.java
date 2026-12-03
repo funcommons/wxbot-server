@@ -30,7 +30,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 关系层 ingest：POST /v1/reports/relations 落库（API_DESIGN §4.1 / SYNCH_PLAN §6.4-§6.5）。
+ * 关系层 ingest：{@code relation.report} 落库（API_DESIGN §4.1 / SYNCH_PLAN §6.4-§6.5）。
  *
  * <p>单事务六步，全按「先查后插/改」upsert（部分唯一索引 {@code uk(...) WHERE is_deleted=0} 无法直接
  * {@code ON CONFLICT (account, username)}，需带同谓词，逐行量级可接受）。upsert 幂等 = 重复上报覆盖业务
@@ -66,7 +66,7 @@ public class RelationsIngestService {
     private final WxLabelMemberHintMapper labelHintMapper;
     private final WxConversationMapper conversationMapper;
 
-    /** 单事务入口：绑定校验在 Controller 已做完（10300/10601），这里只做参数校验 + 落库。 */
+    /** 单事务入口：绑定校验在处理器已做完（10300/10601），这里只做参数校验 + 落库。 */
     @Transactional
     public RelationsIngestVO ingest(RelationsReportRequest request) {
         String account = requireAccount(request.account());
@@ -383,7 +383,7 @@ public class RelationsIngestService {
     }
 
     /**
-     * 10101：顶层 account 缺失（元素级缺失走 10102）。public：Controller 须在绑定校验（10300）前先调
+     * 10101：顶层 account 缺失（元素级缺失走 10102）。public：处理器须在绑定校验（10300）前先调
      * 它——载荷缺 account 是参数缺失而非越权，次序不能反；ingest 内部幂等复检。
      */
     public String requireAccount(String account) {

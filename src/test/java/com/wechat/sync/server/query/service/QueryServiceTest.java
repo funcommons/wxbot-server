@@ -16,10 +16,8 @@ import com.wechat.sync.server.query.dto.SearchRequest;
 import com.wechat.sync.server.query.mapper.WxMessageQueryMapper;
 import com.wechat.sync.server.query.mapper.WxMessageQueryMapper.MessageRow;
 import com.wechat.sync.server.relation.entity.WxContactEntity;
-import com.wechat.sync.server.relation.entity.WxConversationEntity;
 import com.wechat.sync.server.relation.entity.WxGroupMemberRelEntity;
 import com.wechat.sync.server.relation.mapper.WxContactMapper;
-import com.wechat.sync.server.relation.mapper.WxConversationMapper;
 import com.wechat.sync.server.relation.mapper.WxGroupMemberRelMapper;
 import com.wechat.sync.server.support.MpTestTables;
 import fun.commons.framework4j.api.ApiCode;
@@ -35,9 +33,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +54,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -75,7 +78,6 @@ class QueryServiceTest {
     @Mock private WxMessageQueryMapper messageQueryMapper;
     @Mock private WxMessageSourceRelMapper sourceRelMapper;
     @Mock private WxMessageAttachmentMapper attachmentMapper;
-    @Mock private WxConversationMapper conversationMapper;
     @Mock private WxContactMapper contactMapper;
     @Mock private WxGroupMemberRelMapper groupMemberRelMapper;
     @Mock private WxIngestBatchLogMapper batchLogMapper;
@@ -85,10 +87,9 @@ class QueryServiceTest {
     @BeforeEach
     void setUp() {
         MpTestTables.init(WxMessageSourceRelEntity.class, WxMessageAttachmentEntity.class,
-                WxConversationEntity.class, WxContactEntity.class, WxGroupMemberRelEntity.class,
-                WxIngestBatchLogEntity.class);
+                WxContactEntity.class, WxGroupMemberRelEntity.class, WxIngestBatchLogEntity.class);
         service = new QueryService(messageQueryMapper, sourceRelMapper, attachmentMapper,
-                conversationMapper, contactMapper, groupMemberRelMapper, batchLogMapper, new ObjectMapper());
+                contactMapper, groupMemberRelMapper, batchLogMapper, new ObjectMapper());
     }
 
     // ---------- §5.3 / §5.5 keyset（messages 与 search 共用同一位点与分页逻辑） ----------
@@ -264,33 +265,29 @@ class QueryServiceTest {
 
     // ---------- §5.2 / §5.6 Offset 分页（page>1000 禁深 offset） ----------
 
-    /** chats / contacts：PageVO.clamp 生效（page=0→1、size≤200、缺省 20），过滤条件与强制 is_deleted=0 下发。 */
+    /** chats / contacts：PageVO.clamp 生效（page=0→1、size≤200、缺省 20），过滤条件原样下发。 */
     @Test
     @SuppressWarnings("unchecked")
     void offsetEndpointsClampPageAndSizeAndForwardFilters() {
-        given(conversationMapper.selectPage(any(), any())).willReturn(new Page<>(1, 20));
+        given(messageQueryMapper.pageChats(isNull(), isNull(), eq(20L), eq(0L))).willReturn(List.of());
+        given(messageQueryMapper.countChats(isNull(), isNull())).willReturn(0L);
+        given(messageQueryMapper.pageChats("wxid_a", Boolean.TRUE, 200L, 400L)).willReturn(List.of());
+        given(messageQueryMapper.countChats("wxid_a", Boolean.TRUE)).willReturn(0L);
         given(contactMapper.selectPage(any(), any())).willReturn(new Page<>(1, 20));
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 0, 0);
         assertThat(chats.page()).isEqualTo(1);
         assertThat(chats.pageSize()).isEqualTo(20);
+        assertThat(chats.list()).isEmpty();
         PageVO<QueryVOs.ChatVO> capped = service.chats("wxid_a", Boolean.TRUE, 3, 500);
         assertThat(capped.page()).isEqualTo(3);
         assertThat(capped.pageSize()).isEqualTo(200);
 
-        ArgumentCaptor<Page<WxConversationEntity>> chatPages = pageCaptor();
-        ArgumentCaptor<LambdaQueryWrapper<WxConversationEntity>> chatWrappers =
-                ArgumentCaptor.forClass((Class) LambdaQueryWrapper.class);
-        verify(conversationMapper, times(2)).selectPage(chatPages.capture(), chatWrappers.capture());
-        assertThat(chatPages.getAllValues()).extracting(Page::getCurrent).containsExactly(1L, 3L);
-        assertThat(chatPages.getAllValues()).extracting(Page::getSize).containsExactly(20L, 200L);
+        // 钳制后的页码 / 页大小换算成 LIMIT / OFFSET（第 3 页 × 200 = 偏移 400），账号与类型过滤原样下发
+        verify(messageQueryMapper).pageChats(isNull(), isNull(), eq(20L), eq(0L));
+        verify(messageQueryMapper).pageChats("wxid_a", Boolean.TRUE, 200L, 400L);
         // 空页不发摘要查询（当页无会话可回填）
         verify(messageQueryMapper, never()).lastMessagesByChats(any(), any());
-        chatWrappers.getAllValues().forEach(w -> {
-            assertThat(w.getSqlSegment()).contains("is_deleted");
-            assertThat(boundValues(w)).contains(0);
-        });
-        assertThat(boundValues(chatWrappers.getAllValues().get(1))).contains("wxid_a", Boolean.TRUE);
 
         PageVO<QueryVOs.ContactVO> contacts = service.contacts("wxid_a", "wxid_b", 0, 0);
         assertThat(contacts.page()).isEqualTo(1);
@@ -303,24 +300,177 @@ class QueryServiceTest {
         assertThat(boundValues(contactWrappers.getValue())).contains("wxid_a", "wxid_b", 0);
     }
 
+    /**
+     * 通讯录搜索：keyword 非空时 用户名 / 别名 / 昵称 / 备注 四列 OR 模糊匹配（ILIKE，不分大小写），
+     * 用户输入里的通配符先转义；超长 → 10102 field=keyword，不碰库。
+     */
+    @Test
+    void contactsKeywordMatchesFourColumnsOrRejectsOverlongKeyword() {
+        given(contactMapper.selectPage(any(), any())).willReturn(new Page<>());
+        PageVO<QueryVOs.ContactVO> page = service.contacts("wxid_a", null, "  张三  ", 1, 20);
+        assertThat(page.page()).isEqualTo(1);
+        ArgumentCaptor<LambdaQueryWrapper<WxContactEntity>> wrappers = wrapperCaptor();
+        verify(contactMapper).selectPage(any(), wrappers.capture());
+        String sql = wrappers.getValue().getSqlSegment();
+        assertThat(sql).contains("account =").contains("username ILIKE").contains("alias ILIKE")
+                .contains("nick_name ILIKE").contains("remark ILIKE");
+        assertThat(sql).contains(" OR ");
+        assertThat(boundValues(wrappers.getValue())).contains("wxid_a", "%张三%", 0);
+
+        // 用户输入里的 % _ \ 是字面量，不当通配符
+        service.contacts(null, null, "a%b_c\\d", 1, 20);
+        ArgumentCaptor<LambdaQueryWrapper<WxContactEntity>> wild = wrapperCaptor();
+        verify(contactMapper, times(2)).selectPage(any(), wild.capture());
+        assertThat(boundValues(wild.getValue())).contains("%a\\%b\\_c\\\\d%");
+
+        // 空白关键字 = 不过滤（与不带 keyword 的旧调用同一个 SQL 形态）
+        service.contacts("wxid_a", null, "   ", 1, 20);
+        ArgumentCaptor<LambdaQueryWrapper<WxContactEntity>> blank = wrapperCaptor();
+        verify(contactMapper, times(3)).selectPage(any(), blank.capture());
+        assertThat(blank.getValue().getSqlSegment()).doesNotContain("LIKE");
+
+        clearInvocations(contactMapper);
+        bizError(() -> service.contacts(null, null, "k".repeat(65), 1, 20), 10102, "keyword");
+        verifyNoInteractions(contactMapper);
+    }
+
+    /**
+     * 批量精确匹配（{@code usernames}，管理台一次解析一页会话 / 一屏群成员的显示名）：一次 IN 查询、不走分页，
+     * 每个用户名至多回一行、顺序跟着入参；同一用户名在多个账号下各有一行时带名字的优先、其次 id 最大；
+     * 查不到的不出行；分页作用在去重后的清单上。超限 / 超长 → 10102 field=usernames，不碰库。
+     */
+    @Test
+    void contactsUsernamesResolveEachUsernameToAtMostOneRow() {
+        given(contactMapper.selectList(any())).willReturn(List.of(
+                contact(5L, "wxid_b", "wxid_same", null),      // 最新，但没有名字
+                contact(4L, "wxid_a", "wxid_old", "李四"),
+                contact(3L, "wxid_a", "wxid_same", "张三"),     // 带名字：让它赢
+                contact(2L, "wxid_a", "wxid_last", "王五")));
+        List<String> usernames = List.of("wxid_same", " wxid_old ", "", "wxid_same", "wxid_none", "wxid_last");
+
+        PageVO<QueryVOs.ContactVO> page = service.contacts("wxid_a", null, usernames, null, 1, 2);
+
+        assertThat(page.total()).isEqualTo(3);
+        assertThat(page.page()).isEqualTo(1);
+        assertThat(page.pageSize()).isEqualTo(2);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(page.list()).extracting(QueryVOs.ContactVO::username).containsExactly("wxid_same", "wxid_old");
+        assertThat(page.list().get(0).nickName()).as("更新的那一行没有名字：让给带名字的").isEqualTo("张三");
+        assertThat(page.list().get(1).nickName()).isEqualTo("李四");
+        ArgumentCaptor<LambdaQueryWrapper<WxContactEntity>> wrappers = wrapperCaptor();
+        verify(contactMapper).selectList(wrappers.capture());
+        assertThat(wrappers.getValue().getSqlSegment()).contains("username IN");
+        assertThat(boundValues(wrappers.getValue()))
+                .contains("wxid_a", "wxid_same", "wxid_old", "wxid_none", "wxid_last", 0);
+        verify(contactMapper, never()).selectPage(any(), any());
+
+        // 第二页：作用在去重后的清单上
+        assertThat(service.contacts("wxid_a", null, usernames, null, 2, 2).list())
+                .extracting(QueryVOs.ContactVO::username).containsExactly("wxid_last");
+
+        // 空清单（全是空白元素）：空页，不碰库
+        clearInvocations(contactMapper);
+        PageVO<QueryVOs.ContactVO> empty = service.contacts(null, null, List.of(" ", ""), null, 1, 20);
+        assertThat(empty.list()).isEmpty();
+        assertThat(empty.total()).isZero();
+        verifyNoInteractions(contactMapper);
+
+        // 不带 usernames：与原先一致，还是分页查询
+        given(contactMapper.selectPage(any(), any())).willReturn(new Page<>(1, 20));
+        service.contacts("wxid_a", "wxid_b", null, null, 0, 0);
+        verify(contactMapper).selectPage(any(), any());
+
+        // 超限 / 超长：10102 field=usernames，不碰库
+        clearInvocations(contactMapper);
+        bizError(() -> service.contacts(null, null,
+                Collections.nCopies(QueryService.CONTACT_USERNAMES_MAX + 1, "u"), null, 1, 20), 10102, "usernames");
+        bizError(() -> service.contacts(null, null,
+                List.of("u".repeat(QueryService.CONTACT_USERNAME_MAX + 1)), null, 1, 20), 10102, "usernames");
+        verifyNoInteractions(contactMapper);
+    }
+
+    private static WxContactEntity contact(long id, String account, String username, String nickName) {
+        WxContactEntity e = new WxContactEntity();
+        e.setId(id);
+        e.setAccount(account);
+        e.setUsername(username);
+        e.setNickName(nickName);
+        return e;
+    }
+
     /** 禁深 offset：page>1000 → 10102 field=page（PG 大 OFFSET 是逐行丢弃的顺序扫描，宁拒不给慢查询开口子）。 */
     @Test
     void offsetEndpointsRejectPageBeyondCeilingWithoutTouchingDb() {
         bizError(() -> service.chats(null, null, 1001, 20), 10102, "page");
         bizError(() -> service.contacts(null, null, 2000, 20), 10102, "page");
-        verifyNoInteractions(conversationMapper, contactMapper);
+        verifyNoInteractions(messageQueryMapper, contactMapper);
+    }
+
+    /** 每日入库量：恰好 N 天、升序、末日是那个时区的「今天」；库里没有行的日子补 0；时区偏移写成 ±hh:mm 回传。 */
+    @Test
+    void dailyIngestFillsMissingDaysInTheGivenZone() {
+        ZoneOffset plus8 = ZoneOffset.ofHours(8);
+        LocalDate today = LocalDate.now(plus8);
+        given(messageQueryMapper.dailyIngest(any(), any(), anyString())).willReturn(List.of(
+                daily(today.minusDays(1), 3, 1, 30, 28), daily(today, 12, 0, 150, 148)));
+
+        QueryVOs.DailyIngestVO vo = service.dailyIngest(4, 480);
+
+        assertThat(vo.days()).isEqualTo(4);
+        assertThat(vo.timezone()).isEqualTo("+08:00");
+        assertThat(vo.list()).extracting(QueryVOs.DailyIngestVO.Day::day).containsExactly(
+                today.minusDays(3).toString(), today.minusDays(2).toString(),
+                today.minusDays(1).toString(), today.toString());
+        assertThat(vo.list().get(0)).isEqualTo(new QueryVOs.DailyIngestVO.Day(today.minusDays(3).toString(), 0, 0, 0, 0));
+        assertThat(vo.list().get(2)).isEqualTo(new QueryVOs.DailyIngestVO.Day(today.minusDays(1).toString(), 3, 1, 30, 28));
+        assertThat(vo.list().get(3).inserted()).isEqualTo(148);
+        ArgumentCaptor<OffsetDateTime> since = ArgumentCaptor.forClass(OffsetDateTime.class);
+        ArgumentCaptor<OffsetDateTime> until = ArgumentCaptor.forClass(OffsetDateTime.class);
+        ArgumentCaptor<String> zone = ArgumentCaptor.forClass(String.class);
+        verify(messageQueryMapper).dailyIngest(since.capture(), until.capture(), zone.capture());
+        assertThat(zone.getValue()).isEqualTo("+08:00");
+        assertThat(until.getValue()).as("右端点 = 明天零点（开区间）")
+                .isEqualTo(today.plusDays(1).atStartOfDay(plus8).toOffsetDateTime());
+        assertThat(since.getValue()).as("窗口 = N 天").isEqualTo(until.getValue().minusDays(4));
+
+        // 缺省：14 天、服务端所在时区（与显式传入它的偏移等价）；偏移写成 ±hh:mm（半小时时区也对）
+        int systemOffset = ZonedDateTime.now().getOffset().getTotalSeconds() / 60;
+        assertThat(service.dailyIngest(null, null)).isEqualTo(service.dailyIngest(14, systemOffset));
+        assertThat(service.dailyIngest(1, -210).timezone()).isEqualTo("-03:30");
+        assertThat(service.dailyIngest(1, -210).list().get(0).day())
+                .isEqualTo(LocalDate.now(ZoneOffset.ofHoursMinutes(-3, -30)).toString());
+    }
+
+    /** 天数与时区偏移越界 → 10102（field 指到出错的参数），且不碰库。 */
+    @Test
+    void dailyIngestRejectsOutOfRangeWindowWithoutTouchingTheDatabase() {
+        bizError(() -> service.dailyIngest(0, null), 10102, "days");
+        bizError(() -> service.dailyIngest(QueryService.DAILY_DAYS_MAX + 1, null), 10102, "days");
+        bizError(() -> service.dailyIngest(7, QueryService.DAILY_OFFSET_LIMIT_MINUTES + 1), 10102, "tz_offset_minutes");
+        bizError(() -> service.dailyIngest(7, -QueryService.DAILY_OFFSET_LIMIT_MINUTES - 1), 10102, "tz_offset_minutes");
+        verifyNoInteractions(messageQueryMapper);
+    }
+
+    private static WxMessageQueryMapper.DailyIngestRow daily(LocalDate day, long batches, long failed, long messages,
+                                                            long inserted) {
+        WxMessageQueryMapper.DailyIngestRow row = new WxMessageQueryMapper.DailyIngestRow();
+        row.setDay(day);
+        row.setBatches(batches);
+        row.setFailed(failed);
+        row.setMessages(messages);
+        row.setInserted(inserted);
+        return row;
     }
 
     // ---------- §5.2 会话页摘要（当页会话各回填最新一条消息） ----------
 
-    /** 会话层路径：当页会话按用户名清单下发一次摘要查询；查无消息的会话三个摘要字段保持 null。 */
+    /** 在册会话行：当页会话按用户名清单下发一次摘要查询；查无消息的会话三个摘要字段保持 null。 */
     @Test
-    @SuppressWarnings("unchecked")
     void chatsAttachLatestMessagePerChatAndLeaveOnesWithoutMessagesNull() {
-        Page<WxConversationEntity> page = new Page<>(1, 20);
-        page.setRecords(List.of(conversation(1L, "wxid_room@chatroom"), conversation(2L, "wxid_ghost")));
-        page.setTotal(2);
-        given(conversationMapper.selectPage(any(), any())).willReturn(page);
+        WxMessageQueryMapper.ChatListRow first = chatRow(1L, "wxid_a", "wxid_room@chatroom");
+        first.setTotal(2L);
+        given(messageQueryMapper.pageChats(isNull(), isNull(), eq(20L), eq(0L)))
+                .willReturn(List.of(first, chatRow(2L, "wxid_a", "wxid_ghost")));
         given(messageQueryMapper.lastMessagesByChats(any(), isNull()))
                 .willReturn(List.of(last("wxid_room@chatroom", "wxid_a", "1", "hi")));
 
@@ -333,18 +483,45 @@ class QueryServiceTest {
         assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastTypeCode).containsExactly("1", null);
         assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastBody).containsExactly("hi", null);
         verify(messageQueryMapper).lastMessagesByChats(List.of("wxid_room@chatroom", "wxid_ghost"), null);
+        // 页内有行：总数取行上带的窗口计数，不再单独数一遍
+        verify(messageQueryMapper, never()).countChats(any(), any());
     }
 
-    /** 聚合兜底路径同样回填摘要，账号过滤条件原样下发到摘要查询（与会话取数同口径）。 */
+    /** 在册会话行原样出行：id / 账号 / 名称 / 未读数 / 更新时间照旧，最近时间与条数取行上的值（合并规则在 SQL 里）。 */
     @Test
-    void aggregateFallbackChatsAttachLatestMessageWithAccountFilter() {
-        given(conversationMapper.selectPage(any(), any())).willReturn(new Page<>(1, 20));
-        WxMessageQueryMapper.ChatAggRow agg = new WxMessageQueryMapper.ChatAggRow();
-        agg.setChatUsername(CHAT);
-        agg.setIsGroup(true);
-        agg.setMessageCount(3L);
-        given(messageQueryMapper.aggChatsByMessage("wxid_acc", null, 20L, 0L)).willReturn(List.of(agg));
-        given(messageQueryMapper.countAggChatsByMessage("wxid_acc", null)).willReturn(1L);
+    void conversationRowsKeepTheirIdentityAndTakeTheRowValues() {
+        WxMessageQueryMapper.ChatListRow row = chatRow(7L, "wxid_a", CHAT);
+        row.setIsGroup(true);
+        row.setDisplayName("群 A");
+        row.setUnread(2);
+        row.setMessageCount(40L);
+        row.setLastMessageAt(T0.plusHours(1));
+        row.setUpdatedAt(T0);
+        given(messageQueryMapper.pageChats(null, null, 20L, 0L)).willReturn(List.of(row));
+
+        PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
+
+        assertThat(chats.list()).hasSize(1);
+        QueryVOs.ChatVO c = chats.list().get(0);
+        assertThat(c.id()).isEqualTo(7L);
+        assertThat(c.account()).isEqualTo("wxid_a");
+        assertThat(c.isGroup()).isTrue();
+        assertThat(c.displayName()).isEqualTo("群 A");
+        assertThat(c.unread()).isEqualTo(2);
+        assertThat(c.messageCount()).isEqualTo(40L);
+        assertThat(c.lastMessageAt()).isEqualTo(T0.plusHours(1));
+        assertThat(c.updatedAt()).isEqualTo(T0);
+    }
+
+    /** 由消息合成的行（没有会话行）同样回填摘要；账号过滤条件原样下发到摘要查询（与会话取数同口径）。 */
+    @Test
+    void chatsSynthesisedFromMessagesAttachLatestMessageWithAccountFilter() {
+        WxMessageQueryMapper.ChatListRow synth = chatRow(null, "wxid_acc", CHAT);
+        synth.setIsGroup(true);
+        synth.setMessageCount(3L);
+        synth.setLastMessageAt(T0);
+        synth.setUpdatedAt(T0);
+        given(messageQueryMapper.pageChats("wxid_acc", null, 20L, 0L)).willReturn(List.of(synth));
         given(messageQueryMapper.lastMessagesByChats(List.of(CHAT), "wxid_acc"))
                 .willReturn(List.of(last(CHAT, "wxid_a", "3", "<msg/>")));
 
@@ -353,13 +530,71 @@ class QueryServiceTest {
         assertThat(chats.total()).isEqualTo(1);
         assertThat(chats.list()).hasSize(1);
         QueryVOs.ChatVO c = chats.list().get(0);
+        assertThat(c.id()).isNull();
         assertThat(c.username()).isEqualTo(CHAT);
         assertThat(c.account()).isEqualTo("wxid_acc");
         assertThat(c.isGroup()).isTrue();
         assertThat(c.messageCount()).isEqualTo(3L);
+        assertThat(c.displayName()).isNull();
+        assertThat(c.unread()).isNull();
+        assertThat(c.lastMessageAt()).isEqualTo(T0);
+        assertThat(c.updatedAt()).isEqualTo(T0);
         assertThat(c.lastSenderUsername()).isEqualTo("wxid_a");
         assertThat(c.lastTypeCode()).isEqualTo("3");
         assertThat(c.lastBody()).isEqualTo("<msg/>");
+    }
+
+    /**
+     * 「全部账号」下由消息合成的行自己不带账号：最新一条消息只来自一个账号 → 它就是归属账号
+     * （管理台据此决定以谁的身份发消息）；来自多个账号 / 查不到来源 → 留空，不替人猜。
+     */
+    @Test
+    void chatsWithoutAccountInferItFromTheLatestMessagesSoleSource() {
+        WxMessageQueryMapper.ChatListRow one = chatRow(null, null, "c_one");
+        one.setTotal(3L);
+        given(messageQueryMapper.pageChats(isNull(), isNull(), eq(20L), eq(0L)))
+                .willReturn(List.of(one, chatRow(null, null, "c_two"), chatRow(null, null, "c_none")));
+        given(messageQueryMapper.lastMessagesByChats(List.of("c_one", "c_two", "c_none"), null)).willReturn(List.of(
+                last("c_one", "wxid_a", "1", "x", "wxid_a,wxid_a"),
+                last("c_two", "wxid_b", "1", "y", "wxid_a,wxid_b"),
+                last("c_none", "wxid_c", "1", "z", null)));
+
+        PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
+
+        assertThat(chats.total()).isEqualTo(3);
+        assertThat(chats.list()).extracting(QueryVOs.ChatVO::username)
+                .containsExactly("c_one", "c_two", "c_none");
+        assertThat(chats.list()).extracting(QueryVOs.ChatVO::account)
+                .as("只来自一个账号的会话才有归属账号").containsExactly("wxid_a", null, null);
+        assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastBody).containsExactly("x", "y", "z");
+    }
+
+    /** 翻过了末页（页内无行，窗口计数无从取）→ 单独数一次，调用方拿到的仍是真实的总数。 */
+    @Test
+    void pagePastTheEndCountsSeparatelySoTotalStaysTruthful() {
+        given(messageQueryMapper.pageChats(null, null, 20L, 20L)).willReturn(List.of());
+        given(messageQueryMapper.countChats(null, null)).willReturn(25L);
+
+        PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 2, 20);
+
+        assertThat(chats.list()).isEmpty();
+        assertThat(chats.total()).isEqualTo(25L);
+        assertThat(chats.page()).isEqualTo(2);
+        assertThat(chats.hasMore()).isFalse();
+        verify(messageQueryMapper, never()).lastMessagesByChats(any(), any());
+    }
+
+    /** 首页就为空：单独数的结果是 0（没有会话行，也没有带消息的会话）。 */
+    @Test
+    void emptyFirstPageReportsZeroTotal() {
+        given(messageQueryMapper.pageChats(null, null, 20L, 0L)).willReturn(List.of());
+        given(messageQueryMapper.countChats(null, null)).willReturn(0L);
+
+        PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
+
+        assertThat(chats.list()).isEmpty();
+        assertThat(chats.total()).isZero();
+        assertThat(chats.hasMore()).isFalse();
     }
 
     // ---------- §5.4 / §5.8 detail 与 attachment ----------
@@ -576,20 +811,30 @@ class QueryServiceTest {
         return r;
     }
 
-    private static WxConversationEntity conversation(long id, String username) {
-        WxConversationEntity e = new WxConversationEntity();
-        e.setId(id);
-        e.setUsername(username);
-        e.setIsDeleted(0);
-        return e;
+    /** 会话列表行：在册行带 id / 账号，合成行两者皆空；窗口计数缺省 1（整页只有它一个会话）。 */
+    private static WxMessageQueryMapper.ChatListRow chatRow(Long id, String account, String username) {
+        WxMessageQueryMapper.ChatListRow r = new WxMessageQueryMapper.ChatListRow();
+        r.setId(id);
+        r.setAccount(account);
+        r.setUsername(username);
+        r.setIsGroup(username.endsWith("@chatroom"));
+        r.setMessageCount(1L);
+        r.setTotal(1L);
+        return r;
     }
 
     private static WxMessageQueryMapper.ChatLastRow last(String chat, String sender, String type, String body) {
+        return last(chat, sender, type, body, null);
+    }
+
+    private static WxMessageQueryMapper.ChatLastRow last(String chat, String sender, String type, String body,
+                                                         String accounts) {
         WxMessageQueryMapper.ChatLastRow r = new WxMessageQueryMapper.ChatLastRow();
         r.setChatUsername(chat);
         r.setSenderUsername(sender);
         r.setTypeCode(type);
         r.setBody(body);
+        r.setAccounts(accounts);
         return r;
     }
 

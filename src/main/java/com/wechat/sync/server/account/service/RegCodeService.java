@@ -36,7 +36,7 @@ import java.util.regex.Pattern;
  * 部分唯一索引 {@code uk_wx_reg_code_hash}（is_deleted=0）保证软删后同哈希可再签。
  * 自助注册流程：consume 校验 → 建号（复用 {@link AccountService#register} 的 10401 逻辑）→
  * 一次��消费打点，三步同事务（{@link #registerWithCode}）；签令牌放事务外
- * （Redis 会话操作无回滚语义，见 AuthController）。
+ * （Redis 会话操作无回滚语义，见 {@code AuthMessageHandlers#register}）。
  */
 @Slf4j
 @Service
@@ -77,7 +77,7 @@ public class RegCodeService {
     }
 
     /**
-     * 签发注册码并带回元数据（POST /v1/reg-codes 响应口径）：明文只此一次返回（随
+     * 签发注册码并带回元数据（{@code reg_code.issue} 回执口径）：明文只此一次返回（随
      * {@link RegCodeIssueVO#code()}），库存哈希。expires_hours 空/非正 → 缺省 24h。
      * 哈希撞部分唯一索引（同哈希活动行已存在）时重新生成——256 位随机撞概率可忽略，
      * 仅防极端重试下的重复。
@@ -148,7 +148,7 @@ public class RegCodeService {
      * 最终只有条件 UPDATE（{@code WHERE id=? AND used_at IS NULL}）的一个能置位成功，
      * 失败方抛异常整体回滚（含已 insert 的账号行）。
      *
-     * @return 注册成功的账号名（签令牌在事务外进行，见 AuthController）
+     * @return 注册成功的账号名（签令牌在事务外进行，见 {@code AuthMessageHandlers#register}）
      * @throws ApiException 10400 注册码不存在/已作废；10402 已使用/已过期/预绑定不匹配/并发双消费；
      *                      10102 account 格式非法；10401 account 已注册（透传自 AccountService）
      */

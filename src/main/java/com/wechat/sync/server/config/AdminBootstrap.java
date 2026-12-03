@@ -15,9 +15,9 @@ import org.springframework.stereotype.Component;
 /**
  * admin 令牌 bootstrap（P1-③）：首枚 admin 令牌的签发入口。
  *
- * <p>死锁解法：管理接口（{@code /v1/accounts/**}）类级
- * {@code @RequiresToken(value="admin", roles="admin")}，而 admin 令牌此前无处可签——
- * 必须已持有 admin 令牌才能调签发接口。本 Runner 在启动期补上第一枚。
+ * <p>死锁解法：管理类消息（{@code account.*} 等）只许 admin 令牌，而 admin 令牌此前无处可签——
+ * 必须已持有 admin 令牌才能签发。本 Runner 在启动期补上第一枚（日常用的是管理台固定令牌，
+ * 见 {@code AdminUiStaticTokenService}）。
  *
  * <p>触发条件（默认禁用，显式 opt-in 才跑）：
  * <pre>
@@ -81,7 +81,7 @@ public class AdminBootstrap implements CommandLineRunner {
             log.info("[Bootstrap] admin access_token 前{}字符 = {}",
                     TOKEN_PREFIX_LEN, accessToken.substring(0, Math.min(TOKEN_PREFIX_LEN, accessToken.length())));
             log.info("[Bootstrap] admin access_token 完整值 = {}", accessToken);
-            log.info("[Bootstrap] admin refresh_token 完整值 = {}（/v1/auth/refresh 轮转用）", pair.refreshToken());
+            log.info("[Bootstrap] admin refresh_token 完整值 = {}（auth.refresh 轮换用）", pair.refreshToken());
             log.info("[Bootstrap] dev 账号 = {}，access 过期时间 = {}，bootstrap uid = {}",
                     account, pair.expiresAt(), seed);
             log.warn("[Bootstrap] admin 令牌已打印到日志，生产环境严禁开启该开关（WXUW_BOOTSTRAP_SEED 留空即禁用）");

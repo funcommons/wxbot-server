@@ -40,7 +40,7 @@ import java.time.OffsetDateTime;
  * 未命中 → 落盘 + 写后校验 + 原子转正 → INSERT（先查后插 + 撞 uk 兜底）。10602/10505
  * 经 {@link ApiException} 走 HTTP 200 信封。
  *
- * <p><b>不校验账号绑定</b>（与 /v1/reports/* 不同）：契约的绑定硬规则是「载荷 account 与
+ * <p><b>不校验账号绑定</b>（与上报类消息不同）：契约的绑定硬规则是「载荷 account 与
  * claims.account 一致」（API_DESIGN §3），blob 上传载荷没有 account 字段，无法比对；
  * 内容寻址 + append-only 决定了误传只产生一条无人引用的 wx_blob 行（GC 判据按引用计数），
  * 不会污染任何账号的数据。内网部署前提见 API_DESIGN §3（对外暴露则开 @RequiresSignature）。
@@ -64,41 +64,67 @@ public class BlobController {
     @RequiresToken(value = TokenService.CLIENT_TYPE, roles = TokenService.ROLE_CLIENT)
     public ApiResponse<BlobUploadVO> upload(@PathVariable("sha256") String sha256,
                                             HttpServletRequest request) {
-        String sha = storage.normalizeSha256(sha256);
         long contentLength = request.getContentLengthLong();
-        storage.checkLimit(sha, contentLength > 0 ? contentLength : null);
+        return ApiResponse.success(put(sha256, contentLength > 0 ? contentLength : null, request::getInputStream));
+    }
+
+    /**
+     * 上传的字节无关入口（{@code PUT /v1/blobs/{sha256}} 与消息化接口的 {@code blob.put} 共用同一套
+     * 逻辑：内联 base64 / WebSocket 二进制帧只是字节来源不同，查重、校验、落盘、落行完全一致）。
+     *
+     * @param sha256      声明的内容哈希（与实际字节不一致 → 10602）
+     * @param declaredSize 声明的字节数（可空；仅用于超限预检，不作校验依据）
+     * @param body        字节来源（懒打开：查重命中时根本不读流）
+     */
+    public BlobUploadVO put(String sha256, Long declaredSize, BodySource body) {
+        String sha = storage.normalizeSha256(sha256);
+        storage.checkLimit(sha, declaredSize);
 
         // 查重（SYNCH_PLAN §9.4 第 2 步）：表行在且盘上文件在 → 字节早已存在，body 直接丢弃
         WxBlobEntity row = findBySha256(sha);
         if (row != null && storage.exists(sha)) {
-            return ApiResponse.success(new BlobUploadVO(sha, BlobStorage.STATUS_EXISTS, row.getSize()));
+            return new BlobUploadVO(sha, BlobStorage.STATUS_EXISTS, row.getSize());
         }
 
         BlobStorage.Stored stored;
-        try (InputStream body = request.getInputStream()) {
-            stored = storage.store(body, sha, contentLength > 0 ? contentLength : null);
+        try (InputStream in = body.open()) {
+            stored = storage.store(in, sha, declaredSize);
         } catch (IOException e) {
             // 盘满 / 权限 / 中途断连：临时件已在 store 内清理，10503 上传失败
             throw new ApiException(ApiCode.UPLOAD_FAILED, "blob 落盘失败: " + sha + " (" + e.getMessage() + ")");
         }
 
         if (row == null) {
-            return ApiResponse.success(new BlobUploadVO(sha, insertBlob(sha, stored), stored.size()));
+            return new BlobUploadVO(sha, insertBlob(sha, stored), stored.size());
         }
         // 表行在而文件缺（盘被清/搬库）：本次重新落盘补齐，size 以实际字节为准
         updateSizeIfChanged(row, stored.size());
-        return ApiResponse.success(new BlobUploadVO(sha, stored.status(), stored.size()));
+        return new BlobUploadVO(sha, stored.status(), stored.size());
+    }
+
+    /**
+     * 下载的定位入口（{@code GET /v1/blobs/{sha256}} 与消息化接口的 {@code blob.get} 共用）：
+     * 校验哈希形态 → 表行存在（否则 10400）→ 定位盘上文件。
+     */
+    public BlobStorage.BlobFile locate(String sha256) {
+        String sha = storage.normalizeSha256(sha256);
+        if (findBySha256(sha) == null) {
+            throw new ApiException(ApiCode.NOT_FOUND, "blob 不存在: " + sha);
+        }
+        return storage.locate(sha);
+    }
+
+    /** 字节来源（懒打开的输入流；调用方负责关闭）。 */
+    @FunctionalInterface
+    public interface BodySource {
+        InputStream open() throws IOException;
     }
 
     /** 下载附件字节（§5.9 唯一出口，admin）：按内容哈希取明文，同一文件永远同一 URL。 */
     @GetMapping("/{sha256}")
     @RequiresToken(value = TokenService.ADMIN_TYPE, roles = TokenService.ROLE_ADMIN)
     public ResponseEntity<FileSystemResource> download(@PathVariable("sha256") String sha256) {
-        String sha = storage.normalizeSha256(sha256);
-        if (findBySha256(sha) == null) {
-            throw new ApiException(ApiCode.NOT_FOUND, "blob 不存在: " + sha);
-        }
-        BlobStorage.BlobFile file = storage.locate(sha);
+        BlobStorage.BlobFile file = locate(sha256);
         // 内容寻址 = 永不可变，长缓存安全（D3「缓存友好」）；文件流式读，写出阶段的 IO 错误
         // 发生在响应头已提交之后，无法再翻成信封（HTTP 语义限制，客户端凭 sha256 自校验）
         return ResponseEntity.ok()

@@ -3,12 +3,12 @@ package com.wechat.sync.server.query.dto;
 import jakarta.validation.constraints.Size;
 
 /**
- * §5.5 消息检索请求体（POST + body，规范「复杂查询」模式；全部字段可选）。
+ * §5.5 消息检索入参（{@code message.search} 的 data；全部字段可选）。
  *
  * <p>时间字段收字符串（ISO-8601 / epoch 秒 / epoch 毫秒），服务层统一解析，
- * 非法 → 10102（field 指到具体字段）；与 §5.3 的 GET 查询参数同一套解析器。
+ * 非法 → 10102（field 指到具体字段）；与 {@code message.list} 同一套解析器。
  * {@code q} 走 {@code body ILIKE}，转义由服务层完成；{@code cursor / limit} 与
- * GET /v1/messages 同一套 keyset 位点与钳制。
+ * {@code message.list} 同一套 keyset 位点与钳制。
  */
 public record SearchRequest(
         @Size(max = 256) String q,

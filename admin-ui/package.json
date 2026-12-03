@@ -8,7 +8,14 @@
     "build": "vue-tsc --noEmit && vite build",
     "build:only": "vite build",
     "deploy": "vite build && node scripts/deploy.mjs",
-    "layout-check": "node scripts/layout-check.mjs"
+    "layout-check": "node scripts/layout-check.mjs",
+    "msg-check": "node scripts/msg-check.mjs",
+    "component-check": "node scripts/component-check.mjs",
+    "responsive-check": "node scripts/responsive-check.mjs",
+    "a11y-check": "node scripts/a11y-check.mjs",
+    "ui-check": "node scripts/ui-check.mjs",
+    "reconnect-check": "node scripts/reconnect-check.mjs",
+    "readme-shots": "node scripts/readme-shots.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

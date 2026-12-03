@@ -4,7 +4,6 @@ import com.wechat.sync.server.message.entity.WxIngestBatchLogEntity;
 import com.wechat.sync.server.message.entity.WxMessageAttachmentEntity;
 import com.wechat.sync.server.query.mapper.WxMessageQueryMapper;
 import com.wechat.sync.server.relation.entity.WxContactEntity;
-import com.wechat.sync.server.relation.entity.WxConversationEntity;
 import com.wechat.sync.server.relation.entity.WxGroupMemberRelEntity;
 
 import java.time.OffsetDateTime;
@@ -21,7 +20,10 @@ public final class QueryVOs {
     }
 
     /**
-     * §5.2 会话（wx_conversation 行，display_name 口径 remark or nick_name or username 由 ingest 维护）。
+     * §5.2 会话。在册的会话行（wx_conversation，display_name 口径 remark or nick_name or username 由 ingest
+     * 维护）与「有消息但没有会话行」的合成行同一形态：合成行的 {@code id} 为 null，{@code displayName} /
+     * {@code unread} 为 null，{@code messageCount} 是同步到的消息条数，{@code updatedAt} 等于 {@code lastMessageAt}。
+     * {@code lastMessageAt} 是排序依据：会话行上报的与消息里实际最新的二者较晚者。
      *
      * <p>末三参是会话页摘要——该会话最新一条消息的发送者 / 类型码 / 正文前 200 字（服务层对当页
      * 会话回填；该会话查无消息时为 null）。仅作列表第二行展示，全文走消息流与详情接口。
@@ -30,9 +32,9 @@ public final class QueryVOs {
                          OffsetDateTime lastMessageAt, Long messageCount, Integer unread,
                          OffsetDateTime updatedAt,
                          String lastSenderUsername, String lastTypeCode, String lastBody) {
-        public static ChatVO from(WxConversationEntity e) {
-            return new ChatVO(e.getId(), e.getAccount(), e.getUsername(), e.getIsGroup(), e.getDisplayName(),
-                    e.getLastMessageAt(), e.getMessageCount(), e.getUnread(), e.getUpdatedAt(),
+        public static ChatVO from(WxMessageQueryMapper.ChatListRow r) {
+            return new ChatVO(r.getId(), r.getAccount(), r.getUsername(), r.getIsGroup(), r.getDisplayName(),
+                    r.getLastMessageAt(), r.getMessageCount(), r.getUnread(), r.getUpdatedAt(),
                     null, null, null);
         }
 
@@ -43,6 +45,13 @@ public final class QueryVOs {
             }
             return new ChatVO(id, account, username, isGroup, displayName, lastMessageAt, messageCount, unread,
                     updatedAt, last.getSenderUsername(), last.getTypeCode(), last.getBody());
+        }
+
+        /** 补上归属账号（会话行自己没带、由最新一条消息的来源账号推出来的时候）；推不出就原样返回。 */
+        public ChatVO withAccount(String owner) {
+            return owner == null ? this
+                    : new ChatVO(id, owner, username, isGroup, displayName, lastMessageAt, messageCount, unread,
+                    updatedAt, lastSenderUsername, lastTypeCode, lastBody);
         }
     }
 
@@ -91,6 +100,15 @@ public final class QueryVOs {
     }
 
     /** §5.10 去重统计（v_wx_message_dedup 行；accounts 由视图 to_json 还原成列表）。 */
+    /**
+     * 近 N 天每天的入库量（§5.3 #48）。{@code list} 恰好 {@code days} 项、按日期升序，没有批次的日子各项为 0
+     * （画趋势图不用自己补点）；{@code day} 是 {@code timezone} 那个时区的日历日（ISO-8601）。计数用 int，线上是数值。
+     */
+    public record DailyIngestVO(int days, String timezone, List<Day> list) {
+        public record Day(String day, int batches, int failed, int messages, int inserted) {
+        }
+    }
+
     public record DedupVO(String messageId, String chatUsername, String serverId, String dedupKey,
                           String senderUsername, OffsetDateTime createTime, String typeName,
                           Long sourceAccounts, List<String> accounts) {

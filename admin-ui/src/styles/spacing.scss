@@ -1,0 +1,38 @@
+// =====================================================================
+// 间距：Fc SDK 的 FcSection / FcDialog / FcDrawer / FcTabsPanel / FcEmpty 都按 --space-* 间距令牌取值，
+// FcSection 的缺省内边距（padding-inherit）则等宿主在 .fc-main .fc-section 上给（响应式三档）。
+// 这两样本项目原先都缺：令牌不存在时 var() 整条声明失效，于是所有分区卡片、弹窗的头 / 体 / 脚、抽屉的标题、
+// 标签页的内容区全是 0 内边距——标题贴着卡片边角、表格顶着边框、分页条最右边的字被边框切掉。
+//
+// 令牌值取 SDK 自己写在回退值里的那一档（sm 8 / md 12 / 2xl 32），按 4px 刻度补齐；与品牌、明暗无关。
+// =====================================================================
+:root,
+html[data-brand] {
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+}
+
+// FcSection 的缺省内边距。SDK 的约定是 .fc-main .fc-section 上给三档（它自己的写法是 4 / 8 / 16）；这里窄屏取 12：
+// 4px 下页头标题、统计卡的数字贴着卡片边角，手机上一眼看过去就是挤（表格单元格里自带内边距，卡片这 12px 不影响它）。
+// 显式写了 padding="none" / "sm" / "md" / "lg" 的不受影响。
+.fc-main .fc-section.padding-inherit { padding: 16px; }
+@media (max-width: 1023px) {
+  .fc-main .fc-section.padding-inherit { padding: 12px; }
+}
+
+// 页面骨架的纵向节奏。一个页面通常长这样：页头卡片 → 分段控件 / 筛选条 / 标签页 → 分区卡片。这几样 SDK 组件
+// 自身都不带外边距，不写的话它们会上下贴在一起（页头卡片的下边框压着筛选条、筛选条顶着表格卡片）。
+// 规则：页面里相邻的顶层块之间 16px；紧跟分段控件、筛选条的那一块 12px（它们在视觉上属于下面那张卡片）。
+// 弹窗 / 抽屉挂在 body 下、不在 .fc-main 里，所以筛选条这一条不限定父级。
+.app-page > * + * { margin-top: 16px; }
+.fc-segmented + * { margin-top: 12px; }
+.fc-filter-bar + * { margin-top: 12px; }
+@media (max-width: 767px) {
+  .app-page > * + * { margin-top: 12px; }
+  .fc-segmented + * { margin-top: 8px; }
+  .fc-filter-bar + * { margin-top: 8px; }
+}

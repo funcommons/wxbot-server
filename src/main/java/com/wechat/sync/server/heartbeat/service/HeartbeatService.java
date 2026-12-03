@@ -17,7 +17,8 @@ import java.time.OffsetDateTime;
  * 心跳落库（API_DESIGN §4.3）：更新 {@code wx_account} 的
  * {@code last_seen_at = now} / {@code hostname} / {@code client_version}。
  *
- * <p>不碰 {@code last_sync_at}（那是游标推进的语义，归消息 ingest）；不在心跳里做任何
+ * <p>心跳只管活性：对外的 {@code last_sync_at} 是「最近一次有消息批落库」的时间，读的时候从游标镜像取
+ * （{@code AccountService#lastSyncedTimes}），心跳不碰它；不在心跳里做任何
  * 合并/上报动作——心跳是纯活性信号，失败不应拖累同步链路。观测字段（wechat_version /
  * db_size_bytes / logged_in）无对应列，只进日志。
  */
@@ -30,7 +31,7 @@ public class HeartbeatService {
 
     private final WxAccountMapper accountMapper;
 
-    /** 10101：account 必填。public：Controller 须在绑定校验（10300/10601）之前先调（次序不能反）。 */
+    /** 10101：account 必填。public：处理器须在绑定校验（10300/10601）之前先调（次序不能反）。 */
     public String requireAccount(String account) {
         if (account == null || account.isBlank()) {
             throw new ApiException(ApiCode.PARAM_MISSING, "account 必填");

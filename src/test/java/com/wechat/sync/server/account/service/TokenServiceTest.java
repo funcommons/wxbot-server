@@ -17,7 +17,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.redis.core.HashOperations;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.SetOperations;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -35,7 +36,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -57,7 +60,6 @@ class TokenServiceTest {
     @Mock private StringRedisTemplate redis;
     @Mock private ValueOperations<String, String> valueOps;
     @Mock private SetOperations<String, String> setOps;
-    @Mock private HashOperations<String, Object, Object> hashOps;
 
     private AccessTokenProperties properties;
     private TokenService service;
@@ -159,24 +161,38 @@ class TokenServiceTest {
     }
 
     @Test
-    void revokeByAccountClearsAccessSessionsAndRevokesMatchingFamily() {
+    void revokeByAccountClearsAccessSessionsAndRevokesOnlyTheAccountsFamiliesInOneRoundTrip() {
         String accessKey = TokenKeyBuilder.accessMetadata(APP, TokenService.CLIENT_TYPE,
                 TokenUtils.calculateKeyHash(ACCOUNT, "salt"));
         String familyKey = TokenKeyBuilder.refreshFamily(APP, "fam-9");
+        String otherKey = TokenKeyBuilder.refreshFamily(APP, "fam-7");        // 别的账号的 family
         given(accessTokenGenerator.getAppName()).willReturn(APP);
-        doReturn(Set.of(accessKey), Set.of(familyKey)).when(redis).keys(anyString());
+        doReturn(Set.of(accessKey), new java.util.LinkedHashSet<>(List.of(familyKey, otherKey)))
+                .when(redis).keys(anyString());
         doReturn(valueOps).when(redis).opsForValue();
         doReturn("{\"jti\":\"jti-1\"}").when(valueOps).get(accessKey);
         doReturn(setOps).when(redis).opsForSet();
-        doReturn(hashOps).when(redis).opsForHash();
-        doReturn(Map.of("claims", "{\"claims\":{\"account\":\"" + ACCOUNT + "\"}}")).when(hashOps).entries(familyKey);
+
+        // 所有 family 在一次 pipeline 里读回（每个 key 一条 HGETALL），结果按同样次序回来
+        RedisConnection connection = mock(RedisConnection.class);
+        doAnswer(invocation -> {
+            RedisCallback<?> callback = invocation.getArgument(0);
+            callback.doInRedis(connection);
+            return List.of(
+                    Map.of("claims", "{\"claims\":{\"account\":\"" + ACCOUNT + "\"}}"),   // fam-9：命中
+                    Map.of("claims", "{\"claims\":{\"account\":\"wxid_other_0001\"}}"));  // fam-7：不命中
+        }).when(redis).executePipelined(any(RedisCallback.class));
 
         assertThat(service.revokeByAccount(ACCOUNT)).isEqualTo(1);
 
         verify(setOps).add(TokenKeyBuilder.accessRevokedSet(APP), "jti-1");
         verify(redis).delete(accessKey);
         verify(accessTokenGenerator).extendRevokedSetExpire(eq(TokenKeyBuilder.accessRevokedSet(APP)), anyLong());
+        verify(connection).hGetAll(familyKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        verify(connection).hGetAll(otherKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        verify(redis, never()).opsForHash();
         verify(refreshTokenService).revokeFamily("fam-9");
+        verify(refreshTokenService, never()).revokeFamily("fam-7");
     }
 
     @Test

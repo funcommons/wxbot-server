@@ -1,5 +1,5 @@
 <script setup lang="ts">
-defineOptions({ name: 'FcInput' })
+defineOptions({ name: 'FcInput', inheritAttrs: false })
 /**
  * FcInput — el-input 薄封装 (SDK).
  *
@@ -65,6 +65,18 @@ const emit = defineEmits<{
 }>()
 
 const attrs = useAttrs()
+
+/**
+ * 根节点只接 class / style (页面靠它定位、定宽); id、aria-*、数据属性只交给里面的输入框。
+ * 原先两边都接: aria-label 同时落在外面的 div 上, 而 div 没有角色, 读屏软件不认它上面的名称
+ * (axe-core: aria-prohibited-attr)。
+ */
+const rootAttrs = computed(() => ({ class: attrs.class, style: attrs.style }))
+const fieldAttrs = computed(() => {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(attrs)) if (key !== 'class' && key !== 'style') out[key] = value
+  return out
+})
 const listeners = computed(() => ({
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   'update:modelValue': (v: any) => emit('update:modelValue', v),
@@ -78,9 +90,9 @@ const listeners = computed(() => ({
 </script>
 
 <template>
-  <div class="fc-input" :class="{ 'has-error': !!error, [`size-${size}`]: true }">
+  <div class="fc-input" v-bind="rootAttrs" :class="{ 'has-error': !!error, [`size-${size}`]: true }">
     <el-input
-      v-bind="attrs"
+      v-bind="fieldAttrs"
       :model-value="modelValue"
       :placeholder="placeholder"
       :clearable="clearable"

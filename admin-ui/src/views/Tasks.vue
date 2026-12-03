@@ -3,8 +3,8 @@
     <FcSectionHeader :title="t('task.title')" />
 
     <FcFilterBar>
-      <FcSegmented v-model="status" :options="statusOptions" @change="page = 1; load()" />
-      <FcInput v-model="kw" :placeholder="t('common.search')" clearable style="width: 200px" />
+      <FcSegmented v-model="status" :options="statusOptions" :aria-label="t('col.status')" @change="page = 1; load()" />
+      <FcInput v-model="kw" :placeholder="t('common.search')" :aria-label="t('common.search')" clearable style="width: 200px" />
     </FcFilterBar>
 
     <FcSection>
@@ -19,12 +19,12 @@
           </template>
         </el-table-column>
         <el-table-column prop="target" :label="t('task.target')" width="120" />
-        <el-table-column :label="t('task.attempts')" width="90">
+        <el-table-column :label="t('task.attempts')" width="90" align="right" class-name="num">
           <template #default="{ row }">{{ row.attempts }}</template>
         </el-table-column>
         <el-table-column :label="t('task.payload')" min-width="220">
           <template #default="{ row }">
-            <span class="mono payload-cell">{{ row.payload }}</span>
+            <span class="mono payload-cell">{{ jsonText(row.payload) }}</span>
           </template>
         </el-table-column>
         <el-table-column :label="t('tok.createdAt')" width="170">
@@ -36,7 +36,7 @@
             <FcButton v-if="row.status === 'DEAD'" variant="text" size="sm"
                       @click="onReset(row)">{{ t('task.reset') }}</FcButton>
             <FcButton v-if="row.status === 'PENDING' || row.status === 'DISPATCHED'" variant="text"
-                      size="sm" color="danger" @click="onCancel(row)">{{ t('common.delete') }}</FcButton>
+                      size="sm" type="danger" @click="onCancel(row)">{{ t('task.cancel') }}</FcButton>
           </template>
         </el-table-column>
       </FcTable>
@@ -47,7 +47,7 @@
     <!-- 执行历史 -->
     <FcDrawer v-model:open="runsOpen" :title="t('task.runsTitle', { id: runsTaskId })" size="640px" append-to-body>
       <FcTable :data="runs" :loading="runsLoading" stripe>
-        <el-table-column prop="attempt_no" :label="t('task.attempts')" width="80" />
+        <el-table-column prop="attempt_no" :label="t('task.attempts')" width="80" align="right" class-name="num" />
         <el-table-column :label="t('col.status')" width="110">
           <template #default="{ row }">
             <FcTag :color="runColor(row.outcome)" size="sm">{{ row.outcome }}</FcTag>
@@ -58,7 +58,7 @@
         </el-table-column>
         <el-table-column :label="t('task.result')" min-width="220">
           <template #default="{ row }">
-            <span class="mono payload-cell">{{ row.result || '—' }}</span>
+            <span class="mono payload-cell">{{ jsonText(row.result) || '—' }}</span>
           </template>
         </el-table-column>
       </FcTable>
@@ -67,20 +67,22 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { FcSectionHeader, FcSection, FcFilterBar, FcTable, FcTag, FcButton,
          FcPagination, FcDrawer, FcInput, FcSegmented } from '@/components/sdk'
-import { get, post } from '@/api/client'
-import type { PageVO } from '@/api/types'
+import { requestData, errorText, useEvents, type Envelope } from '@/api/msg'
+import { confirmAction, fmtTime as fmt } from '@/composables'
+import type { JsonText, PageVO } from '@/api/types'
+import { jsonText } from '@/api/types'
 
 interface TaskVO {
   id: string; task_type: string; status: string; target?: string
-  attempts?: number; payload?: string; created_at?: string; account?: string
+  attempts?: number; payload?: JsonText; created_at?: string; account?: string
 }
 interface TaskRunVO {
-  attempt_no?: number; outcome: string; error?: string; result?: string
+  attempt_no?: number; outcome: string; error?: string; result?: JsonText
 }
 
 const { t } = useI18n()
@@ -112,7 +114,6 @@ function statusColor(s: string) {
        : s === 'DISPATCHED' ? 'warning' : 'gray'
 }
 function runColor(o: string) { return o === 'SUCCEEDED' ? 'success' : o === 'LOST' ? 'warning' : 'danger' }
-function fmt(v?: string) { return v ? v.replace('T', ' ').slice(0, 19) : '—' }
 
 const filtered = computed(() =>
   kw.value ? rows.value.filter((r) => JSON.stringify(r).toLowerCase().includes(kw.value.toLowerCase())) : rows.value)
@@ -120,13 +121,13 @@ const filtered = computed(() =>
 async function load() {
   loading.value = true
   try {
-    const q = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize.value) })
-    if (status.value) q.set('status', status.value)
-    const data = await get<PageVO<TaskVO>>(`/v1/tasks?${q}`)
-    rows.value = data.list
-    total.value = data.total
-  } catch {
-    ElMessage.error(t('err.reqFail'))
+    const data = await requestData<PageVO<TaskVO>>('task.list', {
+      page: page.value, page_size: pageSize.value, ...(status.value ? { status: status.value } : {}),
+    })
+    rows.value = data.list ?? []
+    total.value = Number(data.total)
+  } catch (e) {
+    ElMessage.error(errorText(e))
   } finally {
     loading.value = false
   }
@@ -137,32 +138,54 @@ async function openRuns(row: TaskVO) {
   runsOpen.value = true
   runsLoading.value = true
   try {
-    const data = await get<PageVO<TaskRunVO>>(`/v1/task-runs?taskId=${row.id}&page=1&pageSize=50`)
-    runs.value = data.list
-  } catch {
-    ElMessage.error(t('err.reqFail'))
+    const data = await requestData<PageVO<TaskRunVO>>('task_run.list', { task_id: row.id, page: 1, page_size: 50 })
+    runs.value = data.list ?? []
+  } catch (e) {
+    ElMessage.error(errorText(e))
   } finally {
     runsLoading.value = false
   }
 }
 
 async function onReset(row: TaskVO) {
+  if (!(await confirmAction(t('task.reset'), t('task.resetConfirm', { id: row.id }), t('task.reset')))) return
   try {
-    await post(`/v1/tasks/${row.id}/reset`)
+    await requestData('task.reset', { task_id: row.id })
     ElMessage.success(t('task.resetOk'))
     await load()
-  } catch (e) { ElMessage.error((e as Error).message || t('err.reqFail')) }
+  } catch (e) { ElMessage.error(errorText(e)) }
 }
 
 async function onCancel(row: TaskVO) {
+  if (!(await confirmAction(t('task.cancel'), t('task.cancelConfirm', { id: row.id }), t('task.cancel')))) return
   try {
-    await post(`/v1/tasks/${row.id}/cancel`)
+    await requestData('task.cancel', { task_id: row.id })
     ElMessage.success(t('task.cancelOk'))
     await load()
-  } catch (e) { ElMessage.error((e as Error).message || t('err.reqFail')) }
+  } catch (e) { ElMessage.error(errorText(e)) }
 }
 
-onMounted(load)
+/** 实时：任务状态一变就刷新列表；正开着某个任务的执行历史时，连同历史一起刷新。 */
+function onTaskEvents(events: Envelope[]) {
+  load()
+  const hit = events.some((e) => String((e.data as { task_id?: unknown } | null)?.task_id ?? '') === runsTaskId.value)
+  if (runsOpen.value && hit && runs.value.length) {
+    requestData<PageVO<TaskRunVO>>('task_run.list', { task_id: runsTaskId.value, page: 1, page_size: 50 })
+      .then((p) => { runs.value = p.list ?? [] })
+      .catch(() => { /* 历史刷新失败不打断 */ })
+  }
+}
+
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+onMounted(() => {
+  load()
+  // 事件攒批去抖：一次任务风暴只触发一次列表刷新
+  useEvents(['task.changed'], (events) => {
+    if (refreshTimer) clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => { refreshTimer = null; onTaskEvents(events) }, 500)
+  })
+})
+onUnmounted(() => { if (refreshTimer) clearTimeout(refreshTimer) })
 </script>
 
 <style scoped lang="scss">

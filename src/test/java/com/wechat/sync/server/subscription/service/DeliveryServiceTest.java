@@ -1,10 +1,13 @@
 package com.wechat.sync.server.subscription.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wechat.sync.server.common.PageVO;
 import com.wechat.sync.server.message.entity.WxMessageEntity;
 import com.wechat.sync.server.message.mapper.WxMessageAttachmentMapper;
 import com.wechat.sync.server.message.mapper.WxMessageMapper;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryRowVO;
 import com.wechat.sync.server.subscription.entity.WxConsumerEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionDeliveryEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
@@ -744,6 +747,110 @@ class DeliveryServiceTest {
         assertThat(bizCode(() -> service.authenticateConsumer("  "))).isEqualTo(10300);
         assertThat(bizCode(() -> service.authenticateConsumer(null))).isEqualTo(10300);
         verifyNoInteractions(consumerMapper);
+    }
+
+    // ================================================================ H. 管理视图与救济入口（delivery.list / requeue_dead / redeliver）
+
+    private WxSubscriptionDeliveryEntity deadRow() {
+        return row(33L, 999L, "DEAD", 8, 8, LEASE_A);
+    }
+
+    @SuppressWarnings("unchecked")
+    private LambdaQueryWrapper<WxSubscriptionDeliveryEntity> capturedListWrapper() {
+        ArgumentCaptor<LambdaQueryWrapper<WxSubscriptionDeliveryEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(deliveryMapper).selectPage(any(), captor.capture());
+        captor.getValue().getSqlSegment();     // MP 懒注册：paramNameValuePairs 在 getSqlSegment() 物化
+        return captor.getValue();
+    }
+
+    /** §4 死信管理视图：六件套分页 + 状态过滤（大小写不敏感）落进查询条件。 */
+    @Test
+    void listDeliveriesReturnsTheSixPaginationFieldsAndNormalizesTheStatusFilter() {
+        Page<WxSubscriptionDeliveryEntity> page = Page.of(1, 20);
+        page.setRecords(List.of(deadRow()));
+        page.setTotal(21);
+        given(deliveryMapper.selectPage(any(), any())).willReturn(page);
+
+        PageVO<DeliveryRowVO> vo = service.listDeliveries(SUB_ID, " dead ", 1, 20);
+
+        assertThat(vo.list()).hasSize(1);
+        assertThat(vo.list().get(0).status()).isEqualTo("DEAD");
+        assertThat(vo.list().get(0).attempts()).isEqualTo(8);
+        assertThat(vo.total()).isEqualTo(21);
+        assertThat(vo.page()).isEqualTo(1);
+        assertThat(vo.pageSize()).isEqualTo(20);
+        assertThat(vo.hasMore()).as("total=21 > 1×20 有下一页").isTrue();
+        assertThat(capturedListWrapper().getParamNameValuePairs().values())
+                .as("过滤条件：subscription_id + 归一成大写后的 status")
+                .contains(SUB_ID, "DEAD");
+    }
+
+    @Test
+    void listDeliveriesWithoutAStatusFilterClampsPagingAndFiltersBySubscriptionOnly() {
+        given(deliveryMapper.selectPage(any(), any())).willReturn(Page.of(1, 200));
+
+        PageVO<DeliveryRowVO> vo = service.listDeliveries(SUB_ID, "  ", 0, 9999);
+
+        assertThat(vo.list()).isEmpty();
+        assertThat(vo.page()).isEqualTo(1);
+        assertThat(vo.pageSize()).isEqualTo(PageVO.MAX_PAGE_SIZE);
+        assertThat(capturedListWrapper().getParamNameValuePairs().values())
+                .as("空白 status = 不过滤，只剩 subscription_id")
+                .containsExactly(SUB_ID);
+    }
+
+    @Test
+    void listDeliveriesRejectsAnUnknownStatusBeforeQuerying() {
+        assertThat(bizCode(() -> service.listDeliveries(SUB_ID, "WHAT", 1, 20))).isEqualTo(10102);
+        verify(deliveryMapper, never()).selectPage(any(), any());
+    }
+
+    /** admin 入口把订阅行自带的 consumer_id 回填给状态机（校验保留以复用同一路径）。 */
+    @Test
+    void requeueDeadAsAdminBackfillsTheConsumerIdFromTheSubscriptionRow() {
+        given(subscriptionMapper.selectById(SUB_ID)).willReturn(sub("POLL"));
+        given(subscriptionMapper.selectOne(any())).willReturn(sub("POLL"));
+        given(deliveryMapper.requeueDeadRows(SUB_ID)).willReturn(4);
+
+        assertThat(service.requeueDeadAsAdmin(SUB_ID)).isEqualTo(4);
+        verify(deliveryMapper).requeueDeadRows(SUB_ID);
+    }
+
+    @Test
+    void requeueDeadAsAdminRejectsAMissingSubscriptionWith10605() {
+        given(subscriptionMapper.selectById(SUB_ID)).willReturn(null);
+
+        assertThat(bizCode(() -> service.requeueDeadAsAdmin(SUB_ID))).isEqualTo(10605);
+        verify(deliveryMapper, never()).requeueDeadRows(anyLong());
+    }
+
+    @Test
+    void redeliverAsAdminBackfillsTheConsumerIdFromTheDeliveryRow() {
+        given(deliveryMapper.selectById(1001L))
+                .willReturn(row(1001L, 11L, "DELIVERED", 5, 8, LEASE_A));
+        given(deliveryMapper.redeliver(1001L)).willReturn(1);
+
+        assertThat(service.redeliverAsAdmin(1001L)).isEqualTo(1001L);
+        verify(deliveryMapper).redeliver(1001L);
+    }
+
+    @Test
+    void redeliverAsAdminRejectsAMissingRowWith10605() {
+        given(deliveryMapper.selectById(1001L)).willReturn(null);
+
+        assertThat(bizCode(() -> service.redeliverAsAdmin(1001L))).isEqualTo(10605);
+        verify(deliveryMapper, never()).redeliver(anyLong());
+    }
+
+    /** {@code delivery.report} 用它反查订阅归属：行不存在 → 10605（与 requireDelivery 同码）。 */
+    @Test
+    void getDeliveryReturnsTheRowOrThrows10605() {
+        given(deliveryMapper.selectById(33L))
+                .willReturn(deadRow(), (WxSubscriptionDeliveryEntity) null);
+
+        assertThat(service.getDelivery(33L).getSubscriptionId()).isEqualTo(SUB_ID);
+        assertThat(bizCode(() -> service.getDelivery(33L))).isEqualTo(10605);
     }
 
     // ================================================================ 兜底：异常语义健全性

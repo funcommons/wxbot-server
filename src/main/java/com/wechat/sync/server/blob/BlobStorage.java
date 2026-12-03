@@ -88,7 +88,7 @@ public class BlobStorage {
 
     /**
      * 校验并归一化 sha256（小写、64 hex）：缺失 → 10101，格式不符 → 10102。
-     * public 供 Controller 在查表前先调（路径参数是不可信输入，直接拼路径会越出根目录）。
+     * public 供 {@code BlobController} / 消息处理器在查表前先调（路径参数是不可信输入，直接拼路径会越出根目录）。
      */
     public String normalizeSha256(String sha256) {
         if (sha256 == null || sha256.isBlank()) {

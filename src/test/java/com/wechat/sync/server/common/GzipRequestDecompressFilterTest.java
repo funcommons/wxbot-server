@@ -1,9 +1,8 @@
 package com.wechat.sync.server.common;
 
-import com.wechat.sync.server.config.IdempotencyWiringConfig;
-import com.wechat.sync.server.config.ReportTransportFiltersConfig;
-import fun.commons.framework4j.idempotency.IdempotencyBodyCacheFilter;
-import fun.commons.framework4j.idempotency.IdempotencyProperties;
+import com.wechat.sync.server.config.MessageTransportFiltersConfig;
+import com.wechat.sync.server.msg.MessageController;
+import com.wechat.sync.server.msg.MessageProperties;
 import jakarta.servlet.ServletInputStream;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
@@ -19,38 +18,42 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.GZIPOutputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 传输层契约回归（真机冒烟缺陷 #2）——<b>纯单元</b>，不起 Spring 上下文：
- * {@code Content-Encoding: gzip} 的请求体必须在过滤器层解压，下游（Controller 的
- * {@code @RequestBody}、幂等拦截器的 body hash）读到的是<b>解压后</b>的原文；
- * 无该头 / 非该值的请求原样透传；且 {@code /v1/blobs/*} 必须在作用域外。
+ * {@code Content-Encoding: gzip} 的请求体必须在过滤器层解压，下游（{@code POST /v1/push} 的限长读取
+ * 与 Jackson 解析）读到的是<b>解压后</b>的原文；无该头 / 非该值的请求原样透传；
+ * 且 {@code /v1/blobs/*} 必须在作用域外。
  * 修前全工程无请求体解压处理，gzip 字节被 Jackson 当裸 JSON → 10103。
  *
- * <p>断言分两层：流行为直接驱动 {@link GzipRequestDecompressFilter}；作用域与执行次序落在注册
- * 配置上——该 Filter 无路径感知，{@code /v1/blobs/*} 的豁免由 {@code FilterRegistrationBean} 的
- * urlPatterns 决定，三个配置类的 {@code @Bean} 方法均可无 Spring 上下文直接 new 调用。gzip 也必须
- * 排在 {@code IdempotencyBodyCacheFilter} 之前：后者一进来就 {@code cacheBody()} 整读进堆。
+ * <p>断言分两层：流行为直接驱动 {@link GzipRequestDecompressFilter}；作用域落在注册配置上——该 Filter
+ * 无路径感知，{@code /v1/blobs/*} 的豁免由 {@code FilterRegistrationBean} 的 urlPatterns 决定，
+ * 配置类的 {@code @Bean} 方法可无 Spring 上下文直接 new 调用。解压上限恒在（构造器强制为正数）：
+ * 推送没有按请求体的幂等缓存兜着，解压大小必须在这一层就受限。
  */
 class GzipRequestDecompressFilterTest {
 
-    private static final String REPORTS_URI = "/v1/reports/messages";
+    private static final String PUSH_URI = MessageController.PUSH_PATH;
     private static final String BLOB_SHA =
             "4b0000000000000000000000000000000000000000000000000000000000004b";
     private static final String BLOB_URI = "/v1/blobs/" + BLOB_SHA;
 
     private static final byte[] PLAIN =
-            "{\"account\":\"wxid_t4gzip_a\",\"batch_ref\":\"t4gzip\",\"chats\":[]}"
+            "{\"messages\":[{\"type\":\"status.get\",\"mid\":\"m-gzip\",\"ts\":1760000000}]}"
                     .getBytes(StandardCharsets.UTF_8);
 
-    private final GzipRequestDecompressFilter filter = new GzipRequestDecompressFilter();
+    /** 应用缺省上限（64 MiB）的实例：下面几条流行为用例都远小于上限。 */
+    private final GzipRequestDecompressFilter filter =
+            new GzipRequestDecompressFilter(new MessageProperties().getMaxPushBodyBytes());
 
     @Test
     void gzipBodyIsDecompressedForTheDownstreamChain() throws Exception {
-        MockHttpServletRequest request = request(REPORTS_URI, "gzip", gzip(PLAIN));
+        MockHttpServletRequest request = request(PUSH_URI, "gzip", gzip(PLAIN));
 
         byte[] downstream = throughFilter(request);
 
@@ -65,11 +68,11 @@ class GzipRequestDecompressFilterTest {
 
     @Test
     void requestWithoutOrWithNonGzipContentEncodingPassesThroughUnwrapped() throws Exception {
-        MockHttpServletRequest noHeader = request(REPORTS_URI, null, PLAIN);
+        MockHttpServletRequest noHeader = request(PUSH_URI, null, PLAIN);
         assertThat(throughFilter(noHeader)).as("无 Content-Encoding 须原样透传").isEqualTo(PLAIN);
         assertThat(chain.getRequest()).as("不得包装请求").isSameAs(noHeader);
 
-        MockHttpServletRequest otherEncoding = request(REPORTS_URI, "identity", PLAIN);
+        MockHttpServletRequest otherEncoding = request(PUSH_URI, "identity", PLAIN);
         assertThat(throughFilter(otherEncoding))
                 .as("Content-Encoding 非 gzip（identity）不得解压——防 header 存在即解压的误判")
                 .isEqualTo(PLAIN);
@@ -78,7 +81,7 @@ class GzipRequestDecompressFilterTest {
 
     @Test
     void gzipDeclaredButBodyNotGzipFallsBackToRawInsteadOfThrowing500() throws Exception {
-        MockHttpServletRequest request = request(REPORTS_URI, "gzip", PLAIN);
+        MockHttpServletRequest request = request(PUSH_URI, "gzip", PLAIN);
 
         assertThat(throughFilter(request))
                 .as("声明 gzip 但体不是 gzip：须按原始体放行（下游走既有 10103 信封），"
@@ -98,52 +101,127 @@ class GzipRequestDecompressFilterTest {
 
     @Test
     void contentEncodingMatchesCaseInsensitivelyAcrossMultiValueTokens() {
-        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(REPORTS_URI, "GZIP", PLAIN)))
+        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(PUSH_URI, "GZIP", PLAIN)))
                 .as("编码值大小写不敏感").isTrue();
-        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(REPORTS_URI, "x-gzip", PLAIN)))
+        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(PUSH_URI, "x-gzip", PLAIN)))
                 .as("兼容 x-gzip 别名").isTrue();
-        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(REPORTS_URI, "gzip, identity", PLAIN)))
+        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(PUSH_URI, "gzip, identity", PLAIN)))
                 .as("多段编码头按逗号拆分逐段比对").isTrue();
-        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(REPORTS_URI, null, PLAIN))).isFalse();
+        assertThat(GzipRequestDecompressFilter.isGzipEncoded(request(PUSH_URI, null, PLAIN))).isFalse();
     }
 
+    // ------------------------------------------------------------------ 注册（作用域 / 次序 / 上限取自配置）
+
     @Test
-    void registrationPutsGzipAheadOfBodyCacheAndOffTheBlobPath() {
-        var gzip = new ReportTransportFiltersConfig().gzipRequestDecompressFilterRegistration();
-        var canonical = new ReportTransportFiltersConfig()
-                .idempotencyKeyCanonicalFilterRegistration(new IdempotencyProperties());
-        var bodyCache = new IdempotencyWiringConfig()
-                .idempotencyBodyCacheFilterRegistration(new IdempotencyBodyCacheFilter());
+    void registrationIsPinnedToThePushPathOnlyAndCarriesTheConfiguredLimit() throws Exception {
+        MessageProperties messageProperties = new MessageProperties();
+        long limit = 4096L;
+        messageProperties.setMaxPushBodyBytes(limit);
+        var push = new MessageTransportFiltersConfig()
+                .pushGzipRequestDecompressFilterRegistration(messageProperties);
 
-        assertThat(gzip.getFilter()).isInstanceOf(GzipRequestDecompressFilter.class);
-        assertThat(gzip.getUrlPatterns()).as("gzip 过滤器必须显式限路 /v1/reports/*")
-                .containsExactly("/v1/reports/*");
-        assertThat(gzip.getUrlPatterns()).as("禁止裸 @Component 的 /* 缺省（会波及 blob 与查询端点）")
+        assertThat(push.getUrlPatterns()).as("只挂 /v1/push：不得外溢到 blob 与其它端点")
+                .containsExactly(MessageController.PUSH_PATH);
+        assertThat(push.getUrlPatterns()).as("禁止裸 @Component 的 /* 缺省（会波及 blob 与查询端点）")
                 .doesNotContain("/*", "/v1/blobs/*");
+        assertThat(push.getOrder())
+                .as("排在链首：下游拿到的必须是解压后的体（order 与实现常量一致）")
+                .isEqualTo(GzipRequestDecompressFilter.FILTER_ORDER)
+                .isEqualTo(Ordered.HIGHEST_PRECEDENCE + 5);
+        assertThat(push.getFilter()).isInstanceOf(GzipRequestDecompressFilter.class);
 
-        assertThat(canonical.getUrlPatterns()).as("幂等键归一过滤器与 gzip 同向")
-                .containsExactly("/v1/reports/*");
-        assertThat(bodyCache.getUrlPatterns()).as("body 缓存过滤器与拦截器路径同向")
-                .containsExactly("/v1/reports/*");
-
-        // servlet 前缀映射语义：/v1/reports/* 命中 reports 族、不命中 blob 族
+        // servlet 路径语义：/v1/push 命中，blob 的 PUT/GET 与子路径都不命中
         AntPathMatcher matcher = new AntPathMatcher();
-        assertThat(matcher.match("/v1/reports/*", REPORTS_URI))
-                .as("pattern 覆盖 reports 族").isTrue();
-        assertThat(matcher.match("/v1/reports/*", BLOB_URI))
+        assertThat(matcher.match(MessageController.PUSH_PATH, PUSH_URI)).isTrue();
+        assertThat(matcher.match(MessageController.PUSH_PATH, BLOB_URI))
                 .as("/v1/blobs/* 必须在作用域外——blob PUT 是原始字节流，服务端按收到的字节算"
                         + "sha256（10602），解压即损坏；且内容寻址的地址是压缩前的 sha256")
                 .isFalse();
+        assertThat(matcher.match(MessageController.PUSH_PATH, "/v1/push/more")).isFalse();
 
-        // 次序：解压 → 键归一 → body 缓存（order 数值越小越先执行）
-        assertThat(gzip.getOrder()).as("gzip 须先于 body 缓存，缓存进堆的才是解压后字节")
-                .isLessThan(bodyCache.getOrder());
-        assertThat(canonical.getOrder()).as("键归一须先于 body 缓存（框架按键原文拼 Redis key）")
-                .isLessThan(bodyCache.getOrder());
-        assertThat(gzip.getOrder()).isLessThan(canonical.getOrder())
-                .as("order 与实现常量一致")
-                .isEqualTo(GzipRequestDecompressFilter.FILTER_ORDER)
-                .isEqualTo(Ordered.HIGHEST_PRECEDENCE + 5);
+        // 上限取自配置：恰到上限放行，多 1 字节即拒（不再有不设上限的实例）
+        byte[] fits = new byte[(int) limit];
+        MockFilterChain okChain = new MockFilterChain();
+        push.getFilter().doFilter(request(PUSH_URI, "gzip", gzip(fits)), new MockHttpServletResponse(), okChain);
+        assertThat(((HttpServletRequest) okChain.getRequest()).getInputStream().readAllBytes()).isEqualTo(fits);
+
+        MockHttpServletResponse rejected = new MockHttpServletResponse();
+        MockFilterChain untouched = new MockFilterChain();
+        push.getFilter().doFilter(request(PUSH_URI, "gzip", gzip(new byte[(int) limit + 1])), rejected, untouched);
+        assertThat(untouched.getRequest()).as("解压后超限：不得进入下游链").isNull();
+        assertThat(rejected.getContentAsString())
+                .contains("\"code\":10505", "请求体解压后超过大小上限 " + limit + " 字节");
+    }
+
+    @Test
+    void constructorRefusesANonPositiveLimit() {
+        assertThatThrownBy(() -> new GzipRequestDecompressFilter(0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("解压大小上限必须为正数");
+        assertThatThrownBy(() -> new GzipRequestDecompressFilter(-1)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    // ------------------------------------------------------------------ 解压上限
+
+    private static final long LIMIT = 1024L;
+
+    @Test
+    void bodiesWithinTheLimitPassAndOnesThatDecompressBeyondItAreRejected() throws Exception {
+        byte[] fits = new byte[(int) LIMIT];            // 恰到上限：放行
+        MockHttpServletResponse ok = new MockHttpServletResponse();
+        MockFilterChain okChain = new MockFilterChain();
+        new GzipRequestDecompressFilter(LIMIT).doFilter(request(PUSH_URI, "gzip", gzip(fits)), ok, okChain);
+        assertThat(okChain.getRequest()).as("恰到上限的请求须放行到下游").isNotNull();
+        assertThat(((HttpServletRequest) okChain.getRequest()).getInputStream().readAllBytes()).isEqualTo(fits);
+        assertThat(ok.getContentAsString()).isEmpty();
+
+        byte[] bomb = new byte[(int) LIMIT + 1];        // 多 1 字节：拒
+        MockHttpServletResponse rejected = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        new GzipRequestDecompressFilter(LIMIT).doFilter(request(PUSH_URI, "gzip", gzip(bomb)), rejected, chain);
+
+        assertThat(chain.getRequest()).as("解压后超限：不得进入下游链").isNull();
+        assertThat(rejected.getStatus()).as("业务失败一律 HTTP 200").isEqualTo(200);
+        assertThat(rejected.getContentAsString())
+                .as("批级 10505 信封，字段集同 ApiResponse 失败信封")
+                .contains("\"code\":10505", "\"data\":null", "\"error\":null", "\"trace_id\":", "\"timestamp\":")
+                .contains("请求体解压后超过大小上限 " + LIMIT + " 字节");
+    }
+
+    @Test
+    void oversizedRawBodiesAreRejectedWithoutDecompressing() throws Exception {
+        long slack = 1L << 20;
+        // 声明 gzip 却灌入超过「上限 + 余量」的不可压缩字节：读满即拒，根本不尝试解压
+        byte[] flood = new byte[(int) (LIMIT + slack + 1)];
+        flood[0] = 31;                                 // 看着像 gzip 魔数，其余全零（非法流）
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        new GzipRequestDecompressFilter(LIMIT).doFilter(request(PUSH_URI, "gzip", flood), response, chain);
+
+        assertThat(chain.getRequest()).as("压缩体自身超限：不得进入下游链").isNull();
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(response.getContentAsString())
+                .contains("\"code\":10505", "请求体超过大小上限 " + LIMIT + " 字节");
+
+        // Content-Length 已经声明超限：一个字节都不读
+        AtomicInteger reads = new AtomicInteger();
+        MockHttpServletRequest declared = new MockHttpServletRequest("POST", PUSH_URI) {
+            @Override
+            public long getContentLengthLong() {
+                return LIMIT + slack + 1;
+            }
+
+            @Override
+            public ServletInputStream getInputStream() {
+                reads.incrementAndGet();
+                return new DelegatingServletInputStream(new ByteArrayInputStream(new byte[]{1, 2, 3}));
+            }
+        };
+        declared.addHeader("Content-Encoding", "gzip");
+        MockFilterChain untouched = new MockFilterChain();
+        new GzipRequestDecompressFilter(LIMIT).doFilter(declared, response, untouched);
+        assertThat(untouched.getRequest()).isNull();
+        assertThat(reads.get()).as("声明长度超限时不应读体").isZero();
     }
 
     private MockFilterChain chain;

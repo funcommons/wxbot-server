@@ -8,7 +8,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * POST /v1/reports/relations 请求体（API_DESIGN §4.1）：顶层 {@code account} + 六个数组，均可为空/缺省。
+ * {@code relation.report} 的 data（API_DESIGN §4.1）：顶层 {@code account} + 六个数组，均可为空/缺省。
  * JSON 字段名 snake_case 由 framework4j-web 全局 PropertyNamingStrategy 转换（record 组件用驼峰）。
  *
  * <p>校验口径：元素级「必填非空」不放 bean validation（框架把 MethodArgumentNotValidException 翻成
