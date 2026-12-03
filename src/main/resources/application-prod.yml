@@ -11,13 +11,6 @@
 #   Redis 口令/内网地址同理：framework4j.redis.datasources.default.host|port、spring.data.redis.*
 # 另： hash-salt（会话 key 加盐）在 application.yml 里是固定值，生产建议改 env 注入后再上线。
 
-springdoc:
-  # 生产不暴露 OpenAPI/Swagger（§5 契约评审只在 dev/test 开）
-  api-docs:
-    enabled: false
-  swagger-ui:
-    enabled: false
-
 framework4j:
   rate-limit:
     # 缺省白名单含 127.0.0.1/::1（本机自测豁免）。生产清空，§9 配额才真正生效——

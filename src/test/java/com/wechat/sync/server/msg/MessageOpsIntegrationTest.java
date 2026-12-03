@@ -3,11 +3,14 @@ package com.wechat.sync.server.msg;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.test.web.servlet.MvcResult;
@@ -26,7 +29,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 消息化接口的两项配套（MESSAGE_API_DESIGN §8、§9）：
  * <ul>
  *   <li>旧 REST 同步接口已拆除（2026-12-03，与 wxbot-helper 联调通过之后）——原路由一律 404，带不带令牌、
- *       换不换方法都一样，响应里不再有业务信封，也不再带 {@code Deprecation} / {@code Link} / {@code Sunset}；</li>
+ *       换不换方法都一样，响应里不再有业务信封，也不再带 {@code Deprecation} / {@code Link} / {@code Sunset}；
+ *       Swagger UI 随之一起下线；没匹配上入口的请求框架会记一行日志（README 里让人从那里查还有谁在打旧地址）；</li>
  *   <li>运行指标经 Actuator 读取——{@code /actuator/**} 只对管理员开放，指标按 type / stream 打标签。</li>
  * </ul>
  */
@@ -131,6 +135,36 @@ class MessageOpsIntegrationTest extends MessageIntegrationSupport {
             MvcResult result = perform(builder.header(HttpHeaders.AUTHORIZATION, admin));
             assertThat(result.getResponse().getStatus()).as("%s", builder).isEqualTo(404);
         }
+    }
+
+    /** Swagger UI 随旧 REST 接口一起下线（springdoc 依赖已移除）：文档端点与页面都是 404。 */
+    @Test
+    void swaggerUiIsGoneTogetherWithTheRestApi() throws Exception {
+        for (String path : List.of("/v3/api-docs", "/v3/api-docs/swagger-config", "/swagger-ui.html",
+                "/swagger-ui/index.html")) {
+            assertThat(perform(MockMvcRequestBuilders.get(path)).getResponse().getStatus())
+                    .as("%s", path).isEqualTo(404);
+        }
+    }
+
+    /**
+     * 没匹配上入口的请求有一行日志可查。服务端不记成功请求的访问日志，但框架的全局异常处理器会给每个
+     * 「资源不存在」记一条 WARN（{@code [资源不存在] <方法> <路径>}，带 trace id，不含查询串）——拆掉旧接口
+     * 之后还有没有程序在打旧地址，从这里看（README §7）。这条用例把这件「本来就有」的事钉住：
+     * 框架升级后不再记了，这里会先红。不另写访问日志过滤器：那只会让每个 404 多打一行。
+     */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void unmatchedRoutesAreLoggedByTheFramework(CapturedOutput output) throws Exception {
+        String path = "/v1/gone-" + System.nanoTime();
+
+        assertThat(perform(MockMvcRequestBuilders.get(path).queryParam("token", "must-not-be-logged")).getResponse()
+                .getStatus()).isEqualTo(404);
+
+        String logged = output.getOut() + output.getErr();
+        assertThat(logged).as("方法 + 路径（框架记的路径不带开头的斜杠）")
+                .contains("[资源不存在] GET " + path.substring(1));
+        assertThat(logged).as("查询串不进日志（管理台深链把令牌放在 ?token= 里）").doesNotContain("must-not-be-logged");
     }
 
     /** 留下来的入口照常可达：消息化三件套 + blob 字节通道 + 管理台。 */
