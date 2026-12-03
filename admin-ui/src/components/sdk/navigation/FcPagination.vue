@@ -14,7 +14,8 @@ defineOptions({ name: 'FcPagination', inheritAttrs: false })
  *     @change="onPage"
  *   />
  */
-import { useAttrs } from 'vue'
+import { onMounted, ref, useAttrs } from 'vue'
+import { useLocale } from 'element-plus'
 
 interface Props {
   /** 当前页 (1-based). */
@@ -60,6 +61,15 @@ const emit = defineEmits<{
 
 const attrs = useAttrs()
 
+const pagerEl = ref<{ $el?: HTMLElement } | null>(null)
+const { t: epT } = useLocale()
+/** [本项目补丁] EP 分页里的「每页条数」下拉没有可访问名称（上游缺口：翻页钮、跳页框它都给了）：渲染完补一个，读屏软件
+ *  才读得出这个下拉是干什么的。文案取 EP 自带的语言包，跟随界面语言。 */
+onMounted(() => {
+  pagerEl.value?.$el?.querySelector('.el-pagination__sizes input')
+    ?.setAttribute('aria-label', epT('el.pagination.pagesize'))
+})
+
 const fullLayout = props.layout ?? [
   props.showTotal && 'total',
   props.showSize && 'sizes',
@@ -82,6 +92,7 @@ function onPageSize(s: number) {
 
 <template>
   <el-pagination
+    ref="pagerEl"
     v-bind="attrs"
     :current-page="currentPage"
     :page-size="pageSize"

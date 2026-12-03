@@ -30,7 +30,7 @@ import java.util.Set;
  *
  * <p><b>filter 不可变</b>：更新命令在类型层面就不携带 filter 字段（{@link UpdateCommand}）——
  * 改条件 = 删旧建新（§2.2 uk 以 filter_hash 为键，原地改 hash 会让「重复订阅幂等」语义失效）；
- * 若上层 DTO（T10-6）误收 filter 键，须在 Controller 层 10604 拒绝。
+ * 若上层入参误收 filter 键，须在绑定层 10604 拒绝。
  *
  * <p><b>边界（§9，文档明示）</b>：订阅只管创建之后，<b>无回填</b>——条件订阅从创建时刻起生效
  * （匹配器 30s 快照刷新，最早晚一个周期），历史消息走查询 API。
@@ -184,7 +184,7 @@ public class SubscriptionService {
     // ==================== 入参 record ====================
 
     /**
-     * create 入参（T10-6 Controller 绑定后构造；filter 为任意 JSON 对象，校验在
+     * create 入参（处理器绑定 {@code subscription.create} 的 data 后构造；filter 为任意 JSON 对象，校验在
      * {@link SubscriptionFilter#normalize}）。deliveryMode 缺省 POLL、orderMode 缺省 PARALLEL。
      */
     public record CreateCommand(long consumerId, String name, Map<String, Object> filter,
@@ -193,7 +193,7 @@ public class SubscriptionService {
     }
 
     /**
-     * update 入参：null = 该字段不改。<b>刻意不含 filter</b>——订阅条件不可变（改条件=删旧建新），
+     * update 入参：null = 该字段不改（全部皆 null → 10101）。<b>刻意不含 filter</b>——订阅条件不可变（改条件=删旧建新），
      * 类型层面杜绝；javadoc 见类头。
      */
     public record UpdateCommand(Integer enabled, String webhookUrl, String orderMode,

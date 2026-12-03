@@ -9,24 +9,24 @@
     <FcSection>
       <FcTable :data="rows" :loading="loading" stripe>
         <el-table-column label="ID" width="190">
-          <template #default="{ row }"><span class="mono">{{ short(row.id) }}</span></template>
+          <template #default="{ row }"><span class="mono" :title="row.id">{{ row.id }}</span></template>
         </el-table-column>
         <el-table-column prop="name" :label="t('col.name')" min-width="140" show-overflow-tooltip />
         <el-table-column :label="t('cons.enablePoll')" width="110">
           <template #default="{ row }">
-            <FcTag :color="row.enable_poll ? 'success' : 'gray'" size="sm">{{ boolText(row.enable_poll) }}</FcTag>
+            <FcTag :color="row.poll_enabled ? 'success' : 'gray'" size="sm">{{ boolText(row.poll_enabled) }}</FcTag>
           </template>
         </el-table-column>
         <el-table-column :label="t('cons.enableWebhook')" width="140">
           <template #default="{ row }">
-            <FcTag :color="row.enable_webhook ? 'success' : 'gray'" size="sm">{{ boolText(row.enable_webhook) }}</FcTag>
+            <FcTag :color="row.webhook_enabled ? 'success' : 'gray'" size="sm">{{ boolText(row.webhook_enabled) }}</FcTag>
           </template>
         </el-table-column>
         <el-table-column prop="webhook_url" :label="t('cons.webhookUrl')" min-width="200" show-overflow-tooltip />
         <el-table-column prop="remark" :label="t('col.remark')" min-width="120" show-overflow-tooltip />
         <el-table-column :label="t('col.actions')" fixed="right" width="90">
           <template #default="{ row }">
-            <FcButton variant="text" size="sm" color="danger" @click="onDelete(row)">{{ t('common.delete') }}</FcButton>
+            <FcButton variant="text" size="sm" type="danger" @click="onDelete(row)">{{ t('common.delete') }}</FcButton>
           </template>
         </el-table-column>
       </FcTable>
@@ -36,15 +36,15 @@
 
     <!-- 新建消费者 -->
     <FcDialog v-model:open="createOpen" :title="t('cons.create')" width="520px" append-to-body>
-      <el-form :model="form" label-width="140px">
+      <el-form :model="form" v-bind="formLayout">
         <FcFormItem :label="t('cons.name')" required>
           <FcInput v-model="form.name" maxlength="64" />
         </FcFormItem>
         <FcFormItem :label="t('cons.enablePoll')">
-          <FcSwitch v-model="form.enablePoll" />
+          <FcSwitch v-model="form.enablePoll" :aria-label="t('cons.enablePoll')" />
         </FcFormItem>
         <FcFormItem :label="t('cons.enableWebhook')">
-          <FcSwitch v-model="form.enableWebhook" />
+          <FcSwitch v-model="form.enableWebhook" :aria-label="t('cons.enableWebhook')" />
         </FcFormItem>
         <FcFormItem v-if="form.enableWebhook" :label="t('cons.webhookUrl')">
           <FcInput v-model="form.webhookUrl" placeholder="https://..." />
@@ -89,10 +89,12 @@ import {
   FcSectionHeader, FcSection, FcTable, FcTag, FcButton, FcPagination,
   FcDialog, FcFormItem, FcInput, FcSwitch,
 } from '@/components/sdk'
-import { get, post, del } from '@/api/client'
+import { requestData, errorText } from '@/api/msg'
+import { useFormLayout, confirmAction } from '@/composables'
 import type { PageVO, ConsumerVO, ConsumerCreatedVO } from '@/api/types'
 
 const { t } = useI18n()
+const formLayout = useFormLayout('140px')
 const rows = ref<ConsumerVO[]>([])
 const loading = ref(false)
 const page = ref(1)
@@ -106,7 +108,6 @@ const form = ref({ name: '', enablePoll: true, enableWebhook: false, webhookUrl:
 const credOpen = ref(false)
 const cred = ref<{ poll_token?: string; webhook_secret?: string } | null>(null)
 
-function short(id: string) { return (id || '').slice(0, 13) + (id && id.length > 13 ? '…' : '') }
 function boolText(v?: boolean) { return v ? t('common.yes') : t('common.no') }
 
 async function copy(text: string) {
@@ -119,11 +120,11 @@ async function copy(text: string) {
 async function load() {
   loading.value = true
   try {
-    const data = await get<PageVO<ConsumerVO>>(`/v1/consumers?page=${page.value}&pageSize=${pageSize.value}`)
-    rows.value = data.list
-    total.value = data.total
-  } catch {
-    ElMessage.error(t('err.reqFail'))
+    const data = await requestData<PageVO<ConsumerVO>>('consumer.list', { page: page.value, page_size: pageSize.value })
+    rows.value = data.list ?? []
+    total.value = Number(data.total)
+  } catch (e) {
+    ElMessage.error(errorText(e))
   } finally {
     loading.value = false
   }
@@ -133,7 +134,7 @@ async function onCreate() {
   if (!form.value.name.trim()) return
   saving.value = true
   try {
-    const res = await post<ConsumerCreatedVO>('/v1/consumers', {
+    const res = await requestData<ConsumerCreatedVO>('consumer.create', {
       name: form.value.name,
       enable_poll: form.value.enablePoll,
       enable_webhook: form.value.enableWebhook,
@@ -147,19 +148,20 @@ async function onCreate() {
     form.value = { name: '', enablePoll: true, enableWebhook: false, webhookUrl: '', remark: '' }
     await load()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   } finally {
     saving.value = false
   }
 }
 
 async function onDelete(row: ConsumerVO) {
+  if (!(await confirmAction(t('cons.delete'), t('cons.deleteConfirm', { name: row.name || row.id }), t('common.delete')))) return
   try {
-    await del(`/v1/consumers/${row.id}`)
+    await requestData('consumer.delete', { consumer_id: row.id })
     ElMessage.success(t('cons.deletedOk'))
     await load()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
 }
 

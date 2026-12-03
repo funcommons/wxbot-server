@@ -4,7 +4,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 /**
- * POST /v1/accounts 请求体（API_DESIGN §6）。
+ * {@code account.create} 的 data（API_DESIGN §6）。
  *
  * @param account 目录名，如 wxid_c00pwixax7xv22_8316，必填
  * @param wxid    剥掉末尾 4 位后缀的 wxid，可空（缺省由 account 推导）

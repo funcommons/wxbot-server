@@ -8,6 +8,7 @@ import com.wechat.sync.server.account.dto.AccountVO;
 import com.wechat.sync.server.account.entity.WxAccountEntity;
 import com.wechat.sync.server.account.mapper.WxAccountMapper;
 import com.wechat.sync.server.common.PageVO;
+import com.wechat.sync.server.message.mapper.WxSyncCursorMapper;
 import com.wechat.sync.server.support.MpTestTables;
 import fun.commons.framework4j.web.ApiException;
 import org.junit.jupiter.api.BeforeAll;
@@ -18,6 +19,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +42,7 @@ class AccountServiceTest {
 
     @Mock private WxAccountMapper accountMapper;
     @Mock private TokenService tokenService;
+    @Mock private WxSyncCursorMapper cursorMapper;
 
     private AccountService service;
 
@@ -47,7 +50,7 @@ class AccountServiceTest {
     static void initTableInfo() { MpTestTables.init(WxAccountEntity.class); }
 
     @BeforeEach
-    void setUp() { service = new AccountService(accountMapper, tokenService); }
+    void setUp() { service = new AccountService(accountMapper, tokenService, cursorMapper); }
 
     private WxAccountEntity existing() {
         WxAccountEntity e = new WxAccountEntity();
@@ -128,8 +131,61 @@ class AccountServiceTest {
 
         assertThat(vo.list()).hasSize(1);
         assertThat(vo.list().get(0).account()).isEqualTo(ACCOUNT);
+        assertThat(vo.list().get(0).lastSyncAt()).as("没有任何游标行 → null").isNull();
         assertThat(vo.total()).isEqualTo(21);
         assertThat(vo.hasMore()).isTrue();
+    }
+
+    // ------------------------------------------------------------ 最近同步时间（取自游标镜像）
+
+    /**
+     * {@code last_sync_at} 的来源是 {@code wx_sync_cursor}：{@code wx_account.last_sync_at} 那一列从建表起
+     * 就没有写入方，读它永远为空（2026-12-03 与 wxbot-helper 联调时暴露）。
+     */
+    @Test
+    void detailTakesTheLastSyncTimeFromTheCursorMirror() {
+        given(accountMapper.selectOne(any())).willReturn(existing());
+        OffsetDateTime synced = OffsetDateTime.parse("2026-12-03T01:59:59Z");
+        given(cursorMapper.selectLastSynced(List.of(ACCOUNT)))
+                .willReturn(List.of(new WxSyncCursorMapper.LastSynced(ACCOUNT, synced)));
+
+        AccountVO vo = service.detail(ACCOUNT);
+
+        assertThat(vo.lastSyncAt()).isEqualTo(synced);
+        assertThat(vo.lastSeenAt()).as("活性字段仍来自 wx_account").isNull();
+        assertThat(vo.id()).isEqualTo(100L);
+    }
+
+    @Test
+    void listFillsLastSyncForEachRowWithASingleMirrorQuery() {
+        WxAccountEntity other = new WxAccountEntity();
+        other.setId(101L);
+        other.setAccount("wxid_other_0002");
+        other.setIsDeleted(0);
+        Page<WxAccountEntity> page = Page.of(1, 20);
+        page.setRecords(List.of(existing(), other));
+        page.setTotal(2);
+        given(accountMapper.selectPage(any(), any())).willReturn(page);
+        OffsetDateTime synced = OffsetDateTime.parse("2026-12-03T01:59:59Z");
+        given(cursorMapper.selectLastSynced(List.of(ACCOUNT, "wxid_other_0002")))
+                .willReturn(List.of(new WxSyncCursorMapper.LastSynced(ACCOUNT, synced)));   // other 没有游标
+
+        PageVO<AccountVO> vo = service.list(1, 20);
+
+        assertThat(vo.list()).extracting(AccountVO::lastSyncAt).containsExactly(synced, null);
+        verify(cursorMapper).selectLastSynced(List.of(ACCOUNT, "wxid_other_0002"));        // 一页一次，不逐行查
+    }
+
+    @Test
+    void lastSyncedTimesSkipsTheQueryWithoutAccountsAndIgnoresIncompleteRows() {
+        assertThat(service.lastSyncedTimes(null)).isEmpty();
+        assertThat(service.lastSyncedTimes(List.of())).isEmpty();
+        verifyNoInteractions(cursorMapper);
+
+        given(cursorMapper.selectLastSynced(List.of(ACCOUNT))).willReturn(List.of(
+                new WxSyncCursorMapper.LastSynced(ACCOUNT, null),              // 有游标行但时间为空
+                new WxSyncCursorMapper.LastSynced(null, OffsetDateTime.now())));
+        assertThat(service.lastSyncedTimes(List.of(ACCOUNT))).isEmpty();
     }
 
     @Test

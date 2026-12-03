@@ -13,6 +13,9 @@
 #   - 日志一律 >> 追加（禁 > 覆盖）
 #   - 令牌明文不打印（只落文件）
 #   - wx_account 真实行与 wx_task_schedule 种子 id 1/2/3 绝不删（备份/还原式操作）
+#   - backup / restore 两个阶段会整表清空再还原 wx_account，只属于 T10-9 那次验收；
+#     平时不要单独跑（要清验收残留用 cleanup）
+#   - 对服务端的调用一律走消息化接口（旧 REST 同步接口已于 2026-12-03 拆除）
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 1
@@ -81,12 +84,14 @@ accept)
   CLIENT_TOKEN_FILE=".t9_client_smoke.txt"
   [ -f ".t10_client_token.txt" ] && CLIENT_TOKEN_FILE=".t10_client_token.txt"
   echo "client 令牌文件 $CLIENT_TOKEN_FILE"
+  # 阶段名之后的参数原样透传给验收脚本，例如：accept --skip-webhook（不连外网，跳过 WEBHOOK 两步）
   PYTHONIOENCODING=utf-8 "$PY" scripts/t10_acceptance.py \
     --base http://127.0.0.1:8080 \
     --admin-token-file "$ADMIN_TOKEN_FILE" \
     --client-token-file "$CLIENT_TOKEN_FILE" \
     --account "$ACCOUNT" \
-    --summary-out scripts/t10_acceptance_summary.json
+    --summary-out scripts/t10_acceptance_summary.json \
+    "${@:2}"
   rc=$?
   echo "验收脚本退出码 $rc"
   exit $rc
@@ -94,16 +99,22 @@ accept)
 
 mint-client)
   # 应急：旧 client 令牌失效（Redis 会话已死）时重签。副作用：旧令牌即时吊销。
+  # 走消息化接口的 token.issue（旧 REST /v1/accounts/{account}/tokens 已于 2026-12-03 拆除）。
   say "签发新 client 令牌（会吊销旧令牌）"
-  RESP=$(curl -s --max-time 15 -X POST "http://127.0.0.1:8080/v1/accounts/$ACCOUNT/tokens" \
-      -H "Authorization: Bearer $(cat "$ADMIN_TOKEN_FILE")" -H "Content-Type: application/json" -d '{}')
-  echo "$RESP" | head -c 200; echo
+  NOW_MS=$(date +%s%3N)
+  RESP=$(curl -s --max-time 15 -X POST "http://127.0.0.1:8080/v1/push" \
+      -H "Authorization: Bearer $(cat "$ADMIN_TOKEN_FILE")" -H "Content-Type: application/json" \
+      -d "{\"messages\":[{\"v\":1,\"mid\":\"mint-$NOW_MS-$$\",\"type\":\"token.issue\",\"ts\":\"$NOW_MS\",\"data\":{\"account\":\"$ACCOUNT\"}}]}")
+  # 回执里带令牌明文：不回显响应，只打印 code / message
   printf '%s' "$RESP" | "$PY" -c "
 import json,sys
 env=json.load(sys.stdin)
-tok=(env.get('data') or {}).get('access_token')
+rep=env
+if env.get('code')==0 and isinstance(env.get('data'),dict):
+    rep=(env['data'].get('replies') or [{}])[0]
+tok=(rep.get('data') or {}).get('access_token')
 if not tok:
-    print('签发失败：', env.get('code'), env.get('message')); sys.exit(1)
+    print('签发失败：code=%s %s trace_id=%s' % (rep.get('code'), rep.get('message'), rep.get('trace_id'))); sys.exit(1)
 open('.t10_client_token.txt','w').write(tok)
 print('新 client 令牌已写 .t10_client_token.txt（长度 %d）' % len(tok))
 " || fail "client 令牌签发失败"

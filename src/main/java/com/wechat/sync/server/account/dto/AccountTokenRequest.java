@@ -4,7 +4,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 
 /**
- * POST /v1/accounts/{account}/tokens 请求体（API_DESIGN §6）。
+ * {@code token.issue} 的 data 里除 {@code account} 之外的字段（API_DESIGN §6）：整个 data 可缺省。
  *
  * @param ttlSeconds 令牌有效期（秒），可空，缺省 7776000 = 90d
  */

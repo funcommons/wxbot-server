@@ -69,11 +69,14 @@ function toggle() {
 </script>
 
 <template>
+  <!-- [本项目补丁] v-bind="$attrs"：组件是 inheritAttrs: false，宿主给的 aria-label / title 原先全被丢掉，
+       开关没有可访问名称；透传到 button 上（class / style 也一并落到根元素，与默认行为一致） -->
   <button
     type="button"
     role="switch"
     :aria-checked="isActive"
     :disabled="disabled || loading"
+    v-bind="$attrs"
     class="fc-switch"
     :class="[
       `size-${size}`,

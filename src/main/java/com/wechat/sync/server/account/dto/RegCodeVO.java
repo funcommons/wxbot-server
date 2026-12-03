@@ -5,7 +5,7 @@ import com.wechat.sync.server.account.entity.WxRegCodeEntity;
 import java.time.OffsetDateTime;
 
 /**
- * 注册码管理视图（GET /v1/reg-codes，TASK_DISPATCH §6）：<b>不含明文</b>——明文只在签发响应出现一次。
+ * 注册码管理视图（{@code reg_code.list}，TASK_DISPATCH §6）：<b>不含明文</b>——明文只在签发响应出现一次。
  * 含已消费/已作废行的审计字段（used_at/used_by/is_deleted）。
  *
  * @param id              雪花 ID（契约 String，全局 Long→String）

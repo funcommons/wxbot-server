@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_ingest_batch_log 行：上报批次观测（幂等性不依赖它，供 /v1/status 与排障）。
+ * wx_ingest_batch_log 行：上报批次观测（幂等性不依赖它，供 {@code status.get} / {@code ingest_batch.list} 与排障）。
  * 每次消息批上报落一行；{@code batch_ref} 是客户端参考号，可重放、不参与正确性。
  */
 @Data

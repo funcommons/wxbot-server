@@ -3,7 +3,7 @@ package com.wechat.sync.server.message.dto;
 import java.util.List;
 
 /**
- * POST /v1/reports/messages 响应 data（API_DESIGN §4.2）。
+ * {@code message.report} 回执 data（API_DESIGN §4.2）。
  *
  * <p>results 与请求 messages 顺序一一对应（只含成功/幂等命中的条目，失败条目走信封 error[]）。
  * 注意 framework4j-web 全局 {@code Long → String}：{@code batchId}/{@code messageId}/{@code localId}/

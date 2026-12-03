@@ -5,6 +5,7 @@ import lombok.Data;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
@@ -107,41 +108,112 @@ public interface WxMessageQueryMapper {
             """)
     MessageRow selectDetail(@Param("messageId") long messageId);
 
-    /** chat_username 存在性判定（API_DESIGN §7：查询里 chat_username 不存在 → 10400）。只查首屏。 */
-    /** 会话聚合兜底：wx_conversation 未上报时（C++ 客户端暂不产会话层），从消息表聚合会话维度。 */
-    @Select("""
-            SELECT m.chat_username                     AS chatUsername,
-                   (m.chat_username LIKE '%@chatroom') AS isGroup,
-                   count(*)                            AS messageCount,
-                   max(m.create_time)                  AS lastMessageAt,
-                   min(m.create_time)                  AS firstSeenAt
-              FROM wx_message m
-             WHERE (#{account}::text IS NULL OR EXISTS (SELECT 1 FROM wx_message_source_rel sr
-                          WHERE sr.message_id = m.id AND sr.account = #{account}))
-               AND (#{isGroup}::boolean IS NULL OR (m.chat_username LIKE '%@chatroom') = #{isGroup})
-             GROUP BY m.chat_username
-             ORDER BY max(create_time) DESC NULLS LAST
+    /**
+     * 会话列表（§5.2）的可见集——两个公共表表达式，{@link #pageChats} 与 {@link #countChats} 共用同一段，
+     * 保证「翻页看到的」与「数出来的」是同一批：
+     * <ul>
+     *   <li>{@code cov}：在册的会话行（wx_conversation，客户端上报），按账号 / 类型过滤；</li>
+     *   <li>{@code agg}：同步到的消息按会话聚合（条数、最近一条的时间），同一套过滤。客户端不上报会话层
+     *       （C++ 版 wxbot-helper）的账号，它的会话只能从这里来。</li>
+     * </ul>
+     * 入参为 null 即没有这一个过滤条件——用动态 SQL 拼分支，而不是「参数为空 或 等于参数」：
+     * {@code EXISTS} 只有单独成一个 AND 分支，规划器才能把它转成半连接；夹在 {@code OR} 里会退化成
+     * 逐行子计划 + 外部排序（20 万条消息的库上实测 240 ms 对 87 ms）。
+     */
+    String CHATS_COV_CTE = """
+            cov AS MATERIALIZED (
+                SELECT c.id, c.account, c.username, c.is_group, c.display_name,
+                       c.last_message_at, c.message_count, c.unread, c.updated_at
+                  FROM wx_conversation c
+                 WHERE c.is_deleted = 0
+                 <if test='account != null'>AND c.account = #{account}</if>
+                 <if test='isGroup != null'>AND c.is_group = #{isGroup}</if>
+            )""";
+    String CHATS_AGG_CTE = """
+            , agg AS MATERIALIZED (
+                SELECT m.chat_username AS username,
+                       (m.chat_username LIKE '%@chatroom') AS is_group,
+                       count(*) AS message_count,
+                       max(m.create_time) AS last_message_at
+                  FROM wx_message m
+                 WHERE 1 = 1
+                 <if test='isGroup != null'>AND (m.chat_username LIKE '%@chatroom') = #{isGroup}</if>
+                 <if test='account != null'>
+                   AND EXISTS (SELECT 1 FROM wx_message_source_rel sr
+                                WHERE sr.message_id = m.id AND sr.account = #{account})
+                 </if>
+                 GROUP BY m.chat_username
+            )""";
+
+    /**
+     * 会话列表的一页：在册会话行 ∪ 没有会话行的会话（由消息聚合而成），合成一个列表后按「最近一条在前」排序。
+     *
+     * <p>合并规则（每行恰好出现一次，不重复也不漏）：
+     * <ul>
+     *   <li>有会话行的会话出行本身（id / 账号 / 名称 / 未读数照旧），最近时间取
+     *       <b>会话行上报的与消息里实际最新的二者较晚者</b>——客户端没来得及刷新会话行时，
+     *       新到的消息照样把这个会话顶上去，排序与第二行的摘要始终一致；</li>
+     *   <li>有消息、但一个会话行都没有的会话（按账号过滤时指该账号没有）合成一行：id 为空，
+     *       账号即过滤的账号（「全部账号」时为空，由服务层按最新一条消息的来源推断）。</li>
+     * </ul>
+     *
+     * <p>耗时与消息表行数成正比：每取一页都要把消息表扫一遍做聚合（排好序才能翻页），与原先「会话表为空才
+     * 兜底」时的兜底路径同量级，只是现在有会话行时也要付这一遍。页内每行带同一个窗口计数 {@code total}。
+     * 无时间的会话（NULL）排在最后。{@code limit} 已钳制（≤200）。
+     */
+    @Select("<script>WITH "
+            + CHATS_COV_CTE
+            + CHATS_AGG_CTE
+            + """
+            SELECT x.id, x.account, x.username, x.is_group, x.display_name, x.last_message_at,
+                   x.message_count, x.unread, x.updated_at, count(*) OVER () AS total
+              FROM (
+                    SELECT c.id, c.account, c.username, c.is_group, c.display_name,
+                           GREATEST(c.last_message_at, a.last_message_at) AS last_message_at,
+                           c.message_count, c.unread, c.updated_at
+                      FROM cov c
+                      LEFT JOIN agg a ON a.username = c.username
+                    UNION ALL
+                    SELECT NULL::bigint, #{account}::text, a.username, a.is_group, NULL::varchar,
+                           a.last_message_at, a.message_count, NULL::integer, a.last_message_at
+                      FROM agg a
+                     WHERE NOT EXISTS (SELECT 1 FROM cov c WHERE c.username = a.username)
+              ) x
+             ORDER BY x.last_message_at DESC NULLS LAST, x.id DESC NULLS LAST, x.username
              LIMIT #{limit} OFFSET #{offset}
-            """)
-    List<ChatAggRow> aggChatsByMessage(@Param("account") String account,
-                                       @Param("isGroup") Boolean isGroup,
-                                       @Param("limit") long limit,
-                                       @Param("offset") long offset);
+            </script>""")
+    List<ChatListRow> pageChats(@Param("account") String account,
+                                @Param("isGroup") Boolean isGroup,
+                                @Param("limit") long limit,
+                                @Param("offset") long offset);
 
-    @Select("SELECT count(DISTINCT m.chat_username) FROM wx_message m "
-            + "WHERE (#{account}::text IS NULL OR EXISTS (SELECT 1 FROM wx_message_source_rel sr "
-            + "WHERE sr.message_id = m.id AND sr.account = #{account})) "
-            + "AND (#{isGroup}::boolean IS NULL OR (m.chat_username LIKE '%@chatroom') = #{isGroup})")
-    long countAggChatsByMessage(@Param("account") String account, @Param("isGroup") Boolean isGroup);
+    /** 会话总数：在册会话行 + 没有会话行的会话（与 {@link #pageChats} 同一段可见集）。 */
+    @Select("<script>WITH "
+            + CHATS_COV_CTE
+            + CHATS_AGG_CTE
+            + """
+            SELECT (SELECT count(*) FROM cov)
+                 + (SELECT count(*) FROM agg a
+                     WHERE NOT EXISTS (SELECT 1 FROM cov c WHERE c.username = a.username))
+            </script>""")
+    long countChats(@Param("account") String account, @Param("isGroup") Boolean isGroup);
 
-    /** 聚合会话行（@Data：MyBatis setter 自动映射，同 MessageRow 约定）。 */
+    /** 会话列表行（在册会话行与合成的聚合行同一形态；@Data：MyBatis setter 自动映射，同 MessageRow 约定）。 */
     @Data
-    class ChatAggRow {
-        private String chatUsername;
+    class ChatListRow {
+        /** 在册会话行的 id；由消息聚合出来的行没有。 */
+        private Long id;
+        /** 会话行的账号；聚合行是过滤的账号，「全部账号」时为空。 */
+        private String account;
+        private String username;
         private Boolean isGroup;
-        private Long messageCount;
+        private String displayName;
         private OffsetDateTime lastMessageAt;
-        private OffsetDateTime firstSeenAt;
+        private Long messageCount;
+        private Integer unread;
+        private OffsetDateTime updatedAt;
+        /** 窗口计数：这一页每一行都带同一个总数。 */
+        private Long total;
     }
 
     /**
@@ -156,17 +228,24 @@ public interface WxMessageQueryMapper {
      * 既保住索引序又不让它被当成最新一条。
      *
      * <p>入参条数即页大小（≤200）。body 截 200 字符：只做列表第二行，全文走消息流 / 详情。
-     * LEFT JOIN：查无（有时间的）消息的会话仍出一行，三个摘要列皆 null。
+     * LEFT JOIN：查无（有时间的）消息的会话仍出一行，四个摘要列皆 null。
+     *
+     * <p>{@code accounts} 是这条消息的来源账号（去重、逗号分隔，一次索引点查）：会话行自己没带账号时
+     * （聚合兜底 + 「全部账号」），服务层用它推断会话的归属账号——管理台发消息得以某个账号的身份发。
      */
     @Select("""
             <script>
             SELECT c.username        AS chatUsername,
                    m.sender_username AS senderUsername,
                    m.type_code       AS typeCode,
-                   left(m.body, 200) AS body
+                   left(m.body, 200) AS body,
+                   m.accounts        AS accounts
               FROM (VALUES <foreach collection="usernames" item="u" separator=",">(#{u})</foreach>) AS c(username)
               LEFT JOIN LATERAL (
-                    SELECT m2.sender_username, m2.type_code, m2.body
+                    SELECT m2.sender_username, m2.type_code, m2.body,
+                           (SELECT string_agg(DISTINCT sr2.account, ',' ORDER BY sr2.account)
+                              FROM wx_message_source_rel sr2
+                             WHERE sr2.message_id = m2.id) AS accounts
                       FROM wx_message m2
                      WHERE m2.chat_username = c.username
                        AND m2.create_time IS NOT NULL
@@ -187,6 +266,8 @@ public interface WxMessageQueryMapper {
         private String senderUsername;
         private String typeCode;
         private String body;
+        /** 最新一条消息的来源账号（去重、逗号分隔）。 */
+        private String accounts;
     }
 
     @Select("SELECT count(*) FROM wx_message WHERE chat_username = #{chatUsername}")
@@ -224,6 +305,41 @@ public interface WxMessageQueryMapper {
             </script>
             """)
     List<DedupRow> pageDedup(IPage<DedupRow> page, @Param("chatUsername") String chatUsername);
+
+    /**
+     * 近 N 天每天的入库量（概览页的趋势图）：按上报批次的开始时间切天。{@code zone} 是调用方给的时区偏移（形如 +08:00，
+     * 即管理台所在时区）——{@code started_at} 是 timestamptz，{@code AT TIME ZONE} 之后取 date 得到的就是那边的日历日。
+     *
+     * <p><b>偏移要按 interval 传，不能按文字传</b>：PostgreSQL 对文字形式的偏移沿用 POSIX 的正负号约定（西为正），
+     * {@code AT TIME ZONE '+08:00'} 实际是 UTC−8，切出来的日历日差 16 小时（东八区每天 0 点到 8 点上报的批次会算到
+     * 前一天）；写成 {@code ::interval} 才是 ISO 约定的东八区。
+     *
+     * <p>只读批次日志表（一批一行），不碰消息表。这张表只有 (account, started_at) 索引，不带账号的范围查询是顺序扫描：
+     * 批次日志是小表，可以接受；行数涨到几十万以上时再补一个 started_at 的索引。
+     */
+    @Select("""
+            SELECT (started_at AT TIME ZONE #{zone}::interval)::date AS day,
+                   count(*)                                   AS batches,
+                   count(*) FILTER (WHERE status <> 'OK')     AS failed,
+                   coalesce(sum(n_messages), 0)               AS messages,
+                   coalesce(sum(n_inserted), 0)               AS inserted
+              FROM wx_ingest_batch_log
+             WHERE started_at >= #{since} AND started_at < #{until}
+             GROUP BY 1
+             ORDER BY 1
+            """)
+    List<DailyIngestRow> dailyIngest(@Param("since") OffsetDateTime since, @Param("until") OffsetDateTime until,
+                                     @Param("zone") String zone);
+
+    /** 近 N 天里某一天的入库量（@Data：MyBatis setter 自动映射，同 MessageRow 约定）。 */
+    @Data
+    class DailyIngestRow {
+        private LocalDate day;
+        private Long batches;
+        private Long failed;
+        private Long messages;
+        private Long inserted;
+    }
 
     /** 群成员并集视图行（API_DESIGN §5.7 union=true）：跨账号聚合，只有 seen_in_accounts。 */
     @Data

@@ -464,3 +464,11 @@ html[data-brand='acme'][data-theme='orange-black'] {
 
   --app-header-bg: #161F2A;
 }
+
+// [本项目补丁] 暗色配色下顶栏不能沿用上面那条白底规则：那条带 !important，只改变量（--app-header-bg）压不住，
+// 结果暗色里是「白底顶栏 + 浅色字」，标题 / 语言钮都看不见。这里按配色补一条深底的。
+html[data-brand='acme'][data-theme='dark'] .fc-header,
+html[data-brand='acme'][data-theme='orange-black'] .fc-header {
+  background: var(--brand-bg-card) !important;
+  box-shadow: var(--brand-shadow-md) !important;
+}

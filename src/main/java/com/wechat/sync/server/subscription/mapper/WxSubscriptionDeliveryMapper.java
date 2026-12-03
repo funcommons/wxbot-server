@@ -88,6 +88,66 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
                                                     @Param("maxPull") int maxPull);
 
     /**
+     * POLL 多订阅拉取认领（消息化接口 {@code delivery} 流，MESSAGE_API_DESIGN §6.2 规则 4）：
+     * 认领语义与 {@link #claimForPull} 逐字段相同（POLL 行、可见性租约、attempts +1），区别只在范围——
+     * 同一消费者名下多个订阅一次取完，批内按 {@code (next_attempt_at, id)} 升序
+     * （到期序优先，同订阅内保持先后）。
+     *
+     * @param consumerId      消费者 id（调用方已鉴权，SQL 再按 s.consumer_id 兜一道）
+     * @param subscriptionIds 订阅白名单（调用方已逐个校验归属）；null = 该消费者的全部订阅
+     */
+    @Select("""
+            <script>
+            UPDATE wx_subscription_delivery
+               SET status = 'DISPATCHED', lease_id = gen_random_uuid()::text,
+                   lease_until = now() + (lease_seconds * interval '1 second'),
+                   attempts = attempts + 1, updated_at = now()
+             WHERE id IN (
+                    SELECT d.id
+                      FROM wx_subscription_delivery d
+                      JOIN wx_subscription s ON s.id = d.subscription_id
+                                             AND s.enabled = 1 AND s.is_deleted = 0
+                     WHERE d.status = 'PENDING' AND d.next_attempt_at &lt;= now()
+                       AND s.delivery_mode = 'POLL'
+                       AND s.consumer_id = #{consumerId}
+                       <if test="subscriptionIds != null">
+                       AND d.subscription_id IN
+                       <foreach collection="subscriptionIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+                       </if>
+                     ORDER BY d.next_attempt_at, d.id
+                     LIMIT #{maxPull}
+                      FOR UPDATE OF d SKIP LOCKED)
+            RETURNING id, subscription_id, consumer_id, message_id, status,
+                      attempts, max_attempts, lease_seconds, lease_id, lease_until
+            </script>
+            """)
+    List<WxSubscriptionDeliveryEntity> claimForPullMulti(@Param("consumerId") long consumerId,
+                                                         @Param("subscriptionIds") List<Long> subscriptionIds,
+                                                         @Param("maxPull") int maxPull);
+
+    /**
+     * 多订阅拉取后的 {@code has_more} 判定：该消费者名下（可按订阅白名单收窄）还有多少
+     * 「PENDING 且到期」的 POLL 行（口径同 {@link #countDuePending}）。
+     */
+    @Select("""
+            <script>
+            SELECT count(*)
+              FROM wx_subscription_delivery d
+              JOIN wx_subscription s ON s.id = d.subscription_id
+                                     AND s.enabled = 1 AND s.is_deleted = 0
+             WHERE d.status = 'PENDING' AND d.next_attempt_at &lt;= now()
+               AND s.delivery_mode = 'POLL'
+               AND s.consumer_id = #{consumerId}
+               <if test="subscriptionIds != null">
+               AND d.subscription_id IN
+               <foreach collection="subscriptionIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+               </if>
+            </script>
+            """)
+    long countDuePendingMulti(@Param("consumerId") long consumerId,
+                              @Param("subscriptionIds") List<Long> subscriptionIds);
+
+    /**
      * ack / WEBHOOK 2xx 落 DELIVERED 终态（§4）：条件不命中返回 0 = 租约失效/已重派/已终态，
      * 上层复查询定性（同 lease 重放幂等返回成功 / 异 lease 10606）。终态行保留 lease_id（不清空）。
      *
@@ -223,14 +283,11 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
                          @Param("cap") int cap);
 
     /**
-     * 触发钩子批量入队（§3.1 主路径）：ingest 同事务内对「本批真正 INSERT 的新消息」× 命中订阅
-     * 多行 INSERT，{@code ON CONFLICT (subscription_id, message_id) DO NOTHING}——与兜底补扫 /
-     * 并发触发 / 人工补数全部无害（uk 双闸门第二道）。返回<b>实际新插入</b>行数（撞 uk 的行不计）。
-     *
-     * <p>调用方（SubscriptionTrigger）保证 rows 非空（foreach 空集合会产出残缺 SQL）；
-     * 事务边界由调用方决定——ingest 钩子路径随消息事务提交（零丢失窗口，§3.1）。
+     * 触发钩子批量入队的语句体（不含 {@code </script>} 收尾，供下面两个方法各接各的尾巴）：
+     * {@code ON CONFLICT (subscription_id, message_id) DO NOTHING}——与兜底补扫 / 并发触发 / 人工补数
+     * 全部无害（uk 双闸门第二道）。
      */
-    @Insert("""
+    String ENQUEUE_SQL = """
             <script>
             INSERT INTO wx_subscription_delivery
                    (subscription_id, consumer_id, message_id, status, max_attempts, lease_seconds)
@@ -240,9 +297,28 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
                     #{r.maxAttempts}, #{r.leaseSeconds})
             </foreach>
             ON CONFLICT (subscription_id, message_id) DO NOTHING
+            """;
+
+    /**
+     * 触发钩子批量入队（§3.1 主路径）：ingest 同事务内对「本批真正 INSERT 的新消息」× 命中订阅
+     * 多行 INSERT，返回<b>实际新插入</b>行数（撞 uk 的行不计）。
+     *
+     * <p>调用方（SubscriptionTrigger）保证 rows 非空（foreach 空集合会产出残缺 SQL）；
+     * 事务边界由调用方决定——ingest 钩子路径随消息事务提交（零丢失窗口，§3.1）。
+     */
+    @Insert(ENQUEUE_SQL + "</script>")
+    int enqueueBatch(@Param("rows") List<DeliveryEnqueueRow> rows);
+
+    /**
+     * 同 {@link #enqueueBatch}，但把<b>实际新插入</b>的行带回来（{@code RETURNING}；被唯一键跳过的行不出现）：
+     * 事件流据此为每一行发 {@code delivery.changed(PENDING)}。带 RETURNING 的 INSERT 走结果集通道，
+     * 所以是 {@code @Select}（同 {@link #claimForPull} 的 UPDATE ... RETURNING）。
+     */
+    @Select(ENQUEUE_SQL + """
+            RETURNING id, subscription_id, consumer_id, message_id, status, attempts
             </script>
             """)
-    int enqueueBatch(@Param("rows") List<DeliveryEnqueueRow> rows);
+    List<WxSubscriptionDeliveryEntity> enqueueBatchReturning(@Param("rows") List<DeliveryEnqueueRow> rows);
 
     /**
      * 拉取后 {@code has_more} 判定（§6）：同订阅还有多少「PENDING 且到期」行——认领完成后计数，

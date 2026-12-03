@@ -9,6 +9,7 @@ import com.wechat.sync.server.task.entity.WxTaskScheduleEntity;
 import com.wechat.sync.server.task.mapper.WxTaskMapper;
 import com.wechat.sync.server.task.mapper.WxTaskRunMapper;
 import com.wechat.sync.server.task.mapper.WxTaskScheduleMapper;
+import com.wechat.sync.server.task.entity.WxTaskRunEntity;
 import com.wechat.sync.server.task.scheduler.TaskSchedulerConfig;
 import fun.commons.framework4j.web.ApiException;
 import org.junit.jupiter.api.BeforeAll;
@@ -60,7 +61,7 @@ class TaskServiceAdminTest {
 
     @BeforeAll
     static void initTables() {
-        MpTestTables.init(WxTaskEntity.class, WxTaskScheduleEntity.class,
+        MpTestTables.init(WxTaskEntity.class, WxTaskScheduleEntity.class, WxTaskRunEntity.class,
                 com.wechat.sync.server.account.entity.WxAccountEntity.class);
     }
 
@@ -295,6 +296,68 @@ class TaskServiceAdminTest {
         assertThat(service().listSchedules()).containsExactly(row);
     }
 
+    /** 空载荷（全部可更新字段皆 null）→ 10101，且在查计划行之前（原 PUT 入口「先拒空体」的次序）。 */
+    @Test
+    void updateScheduleRejectsAnEmptyBodyBeforeLoadingTheRow() {
+        assertThatThrownBy(() -> service().updateSchedule(6L, null, null, null, null, null, null))
+                .isInstanceOfSatisfying(ApiException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(10101);
+                    assertThat(e.getMessage()).contains("至少提供一个可更新字段");
+                });
+        verifyNoInteractions(scheduleMapper);
+    }
+
+    // ------------------------------------------------------------ 管理查询（task.list / task_run.list）
+
+    @Test
+    void listTasksMapsRowsAndClampsPagination() {
+        com.baomidou.mybatisplus.extension.plugins.pagination.Page<WxTaskEntity> page =
+                com.baomidou.mybatisplus.extension.plugins.pagination.Page.of(1, 20);
+        page.setRecords(List.of(task("PENDING", null)));
+        page.setTotal(1);
+        given(taskMapper.selectPage(any(), any())).willReturn(page);
+
+        com.wechat.sync.server.common.PageVO<com.wechat.sync.server.task.dto.TaskAdminVOs.TaskVO> vo =
+                service().listTasks("PENDING", ACCOUNT, 0, 5000);
+
+        assertThat(vo.total()).isEqualTo(1);
+        assertThat(vo.list()).hasSize(1);
+        assertThat(vo.list().get(0).status()).isEqualTo("PENDING");
+        assertThat(vo.list().get(0).account()).isEqualTo(ACCOUNT);
+        assertThat(vo.hasMore()).as("total=1 无下一页").isFalse();
+        assertThat(vo.page()).isEqualTo(1);
+        assertThat(vo.pageSize()).isEqualTo(com.wechat.sync.server.common.PageVO.MAX_PAGE_SIZE);
+    }
+
+    @Test
+    void listTasksRejectsAnUnknownStatusBeforeQueryingAndTreatsBlankAsNoFilter() {
+        assertThatThrownBy(() -> service().listTasks("WHAT", null, 1, 20))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getCode()).isEqualTo(10102));
+        verify(taskMapper, never()).selectPage(any(), any());
+
+        given(taskMapper.selectPage(any(), any())).willReturn(
+                com.baomidou.mybatisplus.extension.plugins.pagination.Page.of(1, 20));
+        assertThat(service().listTasks("  ", null, 1, 20).list()).as("空白 = 不过滤").isEmpty();
+        assertThat(service().listTasks(null, ACCOUNT, 1, 20).list()).isEmpty();
+    }
+
+    @Test
+    void listRunsMapsRowsAndForwardsTheOptionalTaskId() {
+        com.baomidou.mybatisplus.extension.plugins.pagination.Page<WxTaskRunEntity> page =
+                com.baomidou.mybatisplus.extension.plugins.pagination.Page.of(1, 20);
+        page.setRecords(List.of(run()));
+        page.setTotal(21);
+        given(taskRunMapper.selectPage(any(), any())).willReturn(page);
+
+        com.wechat.sync.server.common.PageVO<com.wechat.sync.server.task.dto.TaskAdminVOs.TaskRunVO> vo =
+                service().listRuns(41L, ACCOUNT, 1, 20);
+
+        assertThat(vo.list().get(0).outcome()).isEqualTo("LOST");
+        assertThat(vo.list().get(0).taskId()).isEqualTo(41L);
+        assertThat(vo.total()).isEqualTo(21);
+        assertThat(vo.hasMore()).as("total=21 > 1×20 有下一页").isTrue();
+    }
+
     // ------------------------------------------------------------ TaskSchedulerConfig catch-all
 
     @Test
@@ -343,5 +406,16 @@ class TaskServiceAdminTest {
         s.setIsDeleted(0);
         s.setNextMaterializeAt(OffsetDateTime.now());
         return s;
+    }
+
+    private WxTaskRunEntity run() {
+        WxTaskRunEntity r = new WxTaskRunEntity();
+        r.setId(7L);
+        r.setTaskId(41L);
+        r.setAttemptNo(1);
+        r.setLeaseId("lease-1");
+        r.setAccount(ACCOUNT);
+        r.setOutcome("LOST");
+        return r;
     }
 }

@@ -589,14 +589,18 @@ class SubscriptionDeliveryIntegrationTest {
 
     // ================================================================ I. 配额 whitelist-paths yml 绑定生效
 
+    /**
+     * 框架按 URL 的缺省档只放行消息化三个入口（它们按「消息类型 / 流」逐条限流，见 MessageRateLimiter）。
+     * 旧 REST 同步接口拆除（2026-12-03）后，{@code /v1/subscriptions/**} 那条放行随端点一起下线——
+     * 消费者的拉取 / 确认现在走 {@code /v1/pull} 的 {@code delivery} 流与 {@code delivery.report}。
+     */
     @Test
-    void quotaWhitelistPathsBindingCoversSubscriptionDomain() {
+    void quotaWhitelistPathsBindingCoversTheMessageEntrypointsOnly() {
         RateLimitProperties properties = rateLimitProperties.getIfAvailable();
         assertThat(properties).as("framework4j-rate-limit 装配且 enabled=true（application.yml）").isNotNull();
         assertThat(properties.getWhitelistPaths())
-                .as("§6 v1.1 三件套之一：/v1/subscriptions/** 放行出框架缺省 120 档"
-                        + "（全链路 600/min 限流压测归 T10-9）")
-                .contains("/v1/subscriptions/**");
+                .as("消息化三件套放行出框架缺省 120 档（消费者按 SQS 式轮询拉取，120/min 不够用）")
+                .containsExactlyInAnyOrder("/v1/push", "/v1/pull", "/v1/ws");
     }
 
     // ================================================================ 造数与清理

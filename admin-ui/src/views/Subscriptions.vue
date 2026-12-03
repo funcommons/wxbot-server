@@ -7,17 +7,21 @@
     </FcSectionHeader>
 
     <FcFilterBar>
-      <FcSelect v-model="consumerFilter" :options="consumerOptions" clearable
+      <FcSelect v-model="consumerFilter" :options="consumerOptions" clearable :aria-label="t('sub.consumerId')"
                 :placeholder="t('sub.consumerId')" style="width: 220px" @change="load" />
     </FcFilterBar>
 
     <FcSection>
       <FcTable :data="rows" :loading="loading" stripe>
-        <el-table-column label="ID" width="190">
-          <template #default="{ row }"><span class="mono">{{ short(row.id) }}</span></template>
+        <el-table-column label="ID" width="180">
+          <template #default="{ row }"><span class="mono" :title="row.id">{{ row.id }}</span></template>
         </el-table-column>
-        <el-table-column :label="t('sub.consumerId')" width="190">
-          <template #default="{ row }"><span class="mono">{{ short(row.consumer_id) }}</span></template>
+        <el-table-column :label="t('sub.consumerId')" min-width="170">
+          <template #default="{ row }">
+            <!-- 认得的消费者显示名字（与筛选项同一份清单）；清单只取了前 100 个，认不出的回退显示 ID -->
+            <span v-if="consumerName(row.consumer_id)" :title="row.consumer_id">{{ consumerName(row.consumer_id) }}</span>
+            <span v-else class="mono" :title="row.consumer_id">{{ row.consumer_id }}</span>
+          </template>
         </el-table-column>
         <el-table-column prop="name" :label="t('col.name')" min-width="140" show-overflow-tooltip />
         <el-table-column :label="t('sub.deliveryMode')" width="120">
@@ -34,13 +38,14 @@
         </el-table-column>
         <el-table-column :label="t('sub.enabled')" width="90">
           <template #default="{ row }">
-            <FcSwitch :model-value="isEnabled(row)" @update:model-value="((v: string | number | boolean) => toggle(row, Boolean(v)))" />
+            <FcSwitch :model-value="isEnabled(row)" :aria-label="t('sub.enabledOf', { name: row.name })"
+                      @update:model-value="((v: string | number | boolean) => toggle(row, Boolean(v)))" />
           </template>
         </el-table-column>
         <el-table-column :label="t('col.actions')" fixed="right" width="140">
           <template #default="{ row }">
             <FcButton variant="text" size="sm" @click="openDeliveries(row)">{{ t('dlv.title') }}</FcButton>
-            <FcButton variant="text" size="sm" color="danger" @click="onDelete(row)">{{ t('common.delete') }}</FcButton>
+            <FcButton variant="text" size="sm" type="danger" @click="onDelete(row)">{{ t('common.delete') }}</FcButton>
           </template>
         </el-table-column>
       </FcTable>
@@ -52,19 +57,20 @@
     <FcDrawer v-model:open="dlvOpen" :title="t('dlv.titleOf', { name: dlvSubName })" size="820px" append-to-body>
       <template v-if="dlvOpen">
       <FcFilterBar>
-        <FcSegmented v-model="dlvStatus" :options="dlvStatusOptions" @change="dlvPage = 1; loadDeliveries()" />
+        <FcSegmented v-model="dlvStatus" :options="dlvStatusOptions" :aria-label="t('col.status')"
+                     @change="dlvPage = 1; loadDeliveries()" />
         <FcButton variant="secondary" size="sm" @click="onRequeueDead">{{ t('dlv.requeueDead') }}</FcButton>
       </FcFilterBar>
       <FcTable :data="deliveries" :loading="dlvLoading" stripe>
-        <el-table-column label="ID" width="110">
-          <template #default="{ row }"><span class="mono">{{ row.id }}</span></template>
+        <el-table-column label="ID" width="170">
+          <template #default="{ row }"><span class="mono" :title="row.id">{{ row.id }}</span></template>
         </el-table-column>
         <el-table-column :label="t('col.status')" width="120">
           <template #default="{ row }">
             <FcTag :color="dlvColor(row.status)" size="sm">{{ row.status }}</FcTag>
           </template>
         </el-table-column>
-        <el-table-column :label="t('task.attempts')" width="90">
+        <el-table-column :label="t('task.attempts')" width="90" align="right" class-name="num">
           <template #default="{ row }">{{ row.attempts }}/{{ row.max_attempts }}</template>
         </el-table-column>
         <el-table-column :label="t('dlv.responseCode')" width="110">
@@ -90,7 +96,7 @@
 
     <!-- 新建订阅 -->
     <FcDialog v-model:open="createOpen" :title="t('sub.create')" width="560px" append-to-body>
-      <el-form :model="form" label-width="130px">
+      <el-form :model="form" v-bind="formLayout">
         <FcFormItem :label="t('sub.consumerId')" required>
           <FcSelect v-model="form.consumerId" :options="consumerOptions" style="width: 100%" />
         </FcFormItem>
@@ -98,7 +104,7 @@
           <FcInput v-model="form.name" maxlength="64" />
         </FcFormItem>
         <FcFormItem :label="t('sub.deliveryMode')" required>
-          <FcSegmented v-model="form.deliveryMode" :options="modeOptions" />
+          <FcSegmented v-model="form.deliveryMode" :options="modeOptions" :aria-label="t('sub.deliveryMode')" />
         </FcFormItem>
         <FcFormItem v-if="form.deliveryMode === 'WEBHOOK'" :label="t('sub.webhookUrl')">
           <FcInput v-model="form.webhookUrl" placeholder="https://..." />
@@ -131,9 +137,10 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import {
   FcSectionHeader, FcSection, FcFilterBar, FcTable, FcTag, FcSwitch, FcButton, FcSelect,
-  FcPagination, FcDialog, FcFormItem, FcInput, FcSegmented,
+  FcPagination, FcDialog, FcDrawer, FcFormItem, FcInput, FcSegmented,
 } from '@/components/sdk'
-import { get, post, put, del } from '@/api/client'
+import { requestData, errorText, useEvents } from '@/api/msg'
+import { useFormLayout, confirmAction, fmtTime } from '@/composables'
 
 interface DeliveryRow {
   id: string; status: string; attempts?: number; max_attempts?: number
@@ -143,6 +150,7 @@ interface DeliveryRow {
 import type { PageVO, SubscriptionVO, ConsumerVO } from '@/api/types'
 
 const { t } = useI18n()
+const formLayout = useFormLayout('130px')
 const rows = ref<SubscriptionVO[]>([])
 const consumers = ref<ConsumerVO[]>([])
 const loading = ref(false)
@@ -164,7 +172,8 @@ const modeOptions = [
 ]
 const consumerOptions = ref<{ label: string; value: string }[]>([])
 
-function short(id: string) { return (id || '').slice(0, 13) + (id && id.length > 13 ? '…' : '') }
+/** 订阅所属消费者的名字；清单里没有的回空串，调用处改显示 ID。 */
+function consumerName(id?: string) { return consumers.value.find((c) => c.id === id)?.name ?? '' }
 function isEnabled(row: SubscriptionVO) { return row.enabled === 1 || row.enabled === true }
 function filterText(f?: Record<string, unknown> | string) {
   if (!f) return '{}'
@@ -184,13 +193,16 @@ function syncConsumerOptions() {
 async function load() {
   loading.value = true
   try {
-    const q = new URLSearchParams({ page: String(page.value), pageSize: String(pageSize.value) })
-    if (consumerFilter.value) q.set('consumerId', consumerFilter.value)
-    const data = await get<PageVO<SubscriptionVO>>(`/v1/subscriptions?${q}`)
-    rows.value = data.list
-    total.value = data.total
-  } catch {
-    ElMessage.error(t('err.reqFail'))
+    // 消息化接口的字段一律 snake_case：这两个筛选条件从此真正生效
+    // （旧端点的参数名是 page_size / consumer_id，之前写的 pageSize / consumerId 会被静默忽略）
+    const data = await requestData<PageVO<SubscriptionVO>>('subscription.list', {
+      page: page.value, page_size: pageSize.value,
+      ...(consumerFilter.value ? { consumer_id: consumerFilter.value } : {}),
+    })
+    rows.value = data.list ?? []
+    total.value = Number(data.total)
+  } catch (e) {
+    ElMessage.error(errorText(e))
   } finally {
     loading.value = false
   }
@@ -198,8 +210,8 @@ async function load() {
 
 async function loadConsumers() {
   try {
-    const data = await get<PageVO<ConsumerVO>>('/v1/consumers?page=1&pageSize=100')
-    consumers.value = data.list
+    const data = await requestData<PageVO<ConsumerVO>>('consumer.list', { page: 1, page_size: 100 })
+    consumers.value = data.list ?? []
     syncConsumerOptions()
   } catch { /* 列表页可独立于消费者页使用 */ }
 }
@@ -212,7 +224,7 @@ function openCreate() {
 async function onCreate() {
   let filter: Record<string, unknown>
   try { filter = JSON.parse(form.value.filterJson || '{}') } catch {
-    ElMessage.error(t('sub.filterJson')); return
+    ElMessage.error(t('sub.filterJsonInvalid')); return
   }
   saving.value = true
   try {
@@ -226,12 +238,12 @@ async function onCreate() {
       backoff_base_seconds: form.value.backoffBase,
     }
     if (form.value.deliveryMode === 'WEBHOOK' && form.value.webhookUrl) body.webhook_url = form.value.webhookUrl
-    const res = await post<{ subscription: SubscriptionVO; already_exists: boolean }>('/v1/subscriptions', body)
+    const res = await requestData<{ subscription: SubscriptionVO; already_exists: boolean }>('subscription.create', body)
     ElMessage.success(res.already_exists ? t('sub.alreadyExists') : t('sub.createdOk'))
     createOpen.value = false
     await load()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   } finally {
     saving.value = false
   }
@@ -239,21 +251,22 @@ async function onCreate() {
 
 async function toggle(row: SubscriptionVO, v: boolean) {
   try {
-    await put(`/v1/subscriptions/${row.id}`, { enabled: v ? 1 : 0 })
+    await requestData('subscription.update', { subscription_id: row.id, enabled: v ? 1 : 0 })
     row.enabled = v ? 1 : 0
     ElMessage.success(t('sub.updatedOk'))
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
 }
 
 async function onDelete(row: SubscriptionVO) {
+  if (!(await confirmAction(t('sub.delete'), t('sub.deleteConfirm', { name: row.name || row.id }), t('common.delete')))) return
   try {
-    await del(`/v1/subscriptions/${row.id}`)
+    await requestData('subscription.delete', { subscription_id: row.id })
     ElMessage.success(t('sub.deletedOk'))
     await load()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
 }
 
@@ -278,7 +291,6 @@ const dlvStatusOptions = [
 function dlvColor(s: string) {
   return s === 'DELIVERED' ? 'success' : s === 'DEAD' ? 'danger' : s === 'PENDING' ? 'gray' : 'warning'
 }
-function fmtTime(v?: string) { return v ? v.replace('T', ' ').slice(0, 19) : '—' }
 
 function openDeliveries(row: SubscriptionVO) {
   dlvSubId.value = row.id
@@ -292,39 +304,48 @@ function openDeliveries(row: SubscriptionVO) {
 async function loadDeliveries() {
   dlvLoading.value = true
   try {
-    const q = new URLSearchParams({ page: String(dlvPage.value), page_size: String(dlvPageSize.value) })
-    if (dlvStatus.value) q.set('status', dlvStatus.value)
-    const data = await get<PageVO<DeliveryRow>>(`/v1/subscriptions/${dlvSubId.value}/deliveries?${q}`)
-    deliveries.value = data.list
-    dlvTotal.value = data.total
+    const data = await requestData<PageVO<DeliveryRow>>('delivery.list', {
+      subscription_id: dlvSubId.value, page: dlvPage.value, page_size: dlvPageSize.value,
+      ...(dlvStatus.value ? { status: dlvStatus.value } : {}),
+    })
+    deliveries.value = data.list ?? []
+    dlvTotal.value = Number(data.total)
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   } finally {
     dlvLoading.value = false
   }
 }
 
 async function onRedeliver(row: DeliveryRow) {
+  if (!(await confirmAction(t('dlv.redeliver'), t('dlv.redeliverConfirm'), t('dlv.redeliver')))) return
   try {
-    await post(`/v1/subscriptions/deliveries/${row.id}/redeliver`)
+    await requestData('delivery.redeliver', { delivery_id: row.id })
     ElMessage.success(t('dlv.redeliverOk'))
     await loadDeliveries()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
 }
 
 async function onRequeueDead() {
+  if (!(await confirmAction(t('dlv.requeueDead'), t('dlv.requeueConfirm'), t('dlv.requeueDead')))) return
   try {
-    const n = await post<number>(`/v1/subscriptions/${dlvSubId.value}/requeue-dead`)
-    ElMessage.success(t('dlv.requeueOk', { n: n ?? 0 }))
+    const { requeued } = await requestData<{ requeued: number }>('delivery.requeue_dead',
+      { subscription_id: dlvSubId.value })
+    ElMessage.success(t('dlv.requeueOk', { n: Number(requeued ?? 0) }))
     await loadDeliveries()
   } catch (e) {
-    ElMessage.error((e as Error).message || t('err.reqFail'))
+    ElMessage.error(errorText(e))
   }
 }
 
-onMounted(async () => { await loadConsumers(); await load() })
+onMounted(() => {
+  loadConsumers()
+  load()
+  // 实时：投递状态一变，开着的投递明细抽屉跟着刷新
+  useEvents(['delivery.changed'], () => { if (dlvOpen.value) loadDeliveries() }, 500)
+})
 </script>
 
 <style scoped lang="scss">

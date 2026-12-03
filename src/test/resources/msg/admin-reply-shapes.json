@@ -1,0 +1,519 @@
+{
+  "account.create" : {
+    "id" : "s",
+    "account" : "s",
+    "wxid" : "s",
+    "hostname" : "null",
+    "client_version" : "null",
+    "last_sync_at" : "null",
+    "last_seen_at" : "null",
+    "created_at" : "null",
+    "updated_at" : "null"
+  },
+  "account.delete" : { },
+  "account.get" : {
+    "id" : "s",
+    "account" : "s",
+    "wxid" : "s",
+    "hostname" : "s",
+    "client_version" : "null",
+    "last_sync_at" : "s",
+    "last_seen_at" : "s",
+    "created_at" : "s",
+    "updated_at" : "s"
+  },
+  "account.list" : {
+    "list" : [ {
+      "id" : "s",
+      "account" : "s",
+      "wxid" : "s",
+      "hostname" : "s",
+      "client_version" : "s",
+      "last_sync_at" : "s",
+      "last_seen_at" : "s",
+      "created_at" : "s",
+      "updated_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "attachment.get" : {
+    "id" : "s",
+    "message_id" : "s",
+    "kind" : "s",
+    "tier" : "s",
+    "filename" : "s",
+    "ext" : "s",
+    "size" : "s",
+    "md5" : "s",
+    "sha256" : "s",
+    "blob_sha256" : "s",
+    "status" : "s",
+    "synced_at" : "null",
+    "created_at" : "s"
+  },
+  "chat.list" : {
+    "list" : [ {
+      "id" : "s",
+      "account" : "s",
+      "username" : "s",
+      "is_group" : "b",
+      "display_name" : "s",
+      "last_message_at" : "s",
+      "message_count" : "s",
+      "unread" : "n",
+      "updated_at" : "s",
+      "last_sender_username" : "s",
+      "last_type_code" : "s",
+      "last_body" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "consumer.create" : {
+    "id" : "s",
+    "name" : "s",
+    "poll_token" : "s",
+    "webhook_secret" : "s",
+    "webhook_url" : "null",
+    "remark" : "s",
+    "created_at" : "null"
+  },
+  "consumer.delete" : { },
+  "consumer.list" : {
+    "list" : [ {
+      "id" : "s",
+      "name" : "s",
+      "poll_enabled" : "b",
+      "webhook_enabled" : "b",
+      "webhook_url" : "null",
+      "remark" : "s",
+      "created_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "contact.list" : {
+    "list" : [ {
+      "id" : "s",
+      "account" : "s",
+      "username" : "s",
+      "source" : "s",
+      "contact_id" : "null",
+      "nick_name" : "s",
+      "remark" : "null",
+      "alias" : "null",
+      "local_type" : "null",
+      "is_in_chat_room" : "b",
+      "tag_ids" : [ ],
+      "big_head_url" : "null",
+      "created_at" : "s",
+      "updated_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "delivery.list" : {
+    "list" : [ {
+      "id" : "s",
+      "subscription_id" : "s",
+      "consumer_id" : "s",
+      "message_id" : "s",
+      "status" : "s",
+      "attempts" : "n",
+      "max_attempts" : "n",
+      "lease_seconds" : "n",
+      "lease_id" : "s",
+      "next_attempt_at" : "s",
+      "response_code" : "null",
+      "error" : "null",
+      "delivered_at" : "s",
+      "created_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "delivery.redeliver" : {
+    "delivery_id" : "s"
+  },
+  "delivery.requeue_dead" : {
+    "requeued" : "n"
+  },
+  "group_member.list" : {
+    "list" : [ {
+      "id" : "s",
+      "account" : "s",
+      "group_username" : "s",
+      "member_username" : "s",
+      "nick_name" : "s",
+      "remark" : "null",
+      "is_owner" : "b",
+      "created_at" : "s",
+      "seen_in_accounts" : "null"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "ingest_batch.list" : {
+    "list" : [ {
+      "id" : "s",
+      "account" : "s",
+      "batch_ref" : "s",
+      "started_at" : "s",
+      "duration_ms" : "n",
+      "n_messages" : "n",
+      "n_sources" : "n",
+      "n_inserted" : "n",
+      "n_merged" : "n",
+      "status" : "s",
+      "created_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "message.get" : {
+    "id" : "s",
+    "chat_username" : "s",
+    "is_group" : "b",
+    "server_id" : "null",
+    "server_id_raw" : "null",
+    "sender_username" : "s",
+    "sender_source" : "null",
+    "type_code" : "s",
+    "type_name" : "s",
+    "create_time" : "s",
+    "create_time_raw" : "s",
+    "body" : "s",
+    "content_sha256" : "s",
+    "is_revoked" : "b",
+    "revoked_at" : "null",
+    "seen_accounts" : "n",
+    "created_at" : "s",
+    "last_seen_at" : "s",
+    "dedup_key" : "s",
+    "content_raw" : "null",
+    "sources" : [ {
+      "account" : "s",
+      "shard" : "s",
+      "local_id" : "s"
+    } ],
+    "attachments" : [ ]
+  },
+  "message.list" : {
+    "list" : [ {
+      "id" : "s",
+      "chat_username" : "s",
+      "is_group" : "b",
+      "server_id" : "null",
+      "server_id_raw" : "null",
+      "sender_username" : "s",
+      "sender_source" : "null",
+      "type_code" : "s",
+      "type_name" : "s",
+      "create_time" : "s",
+      "create_time_raw" : "s",
+      "body" : "s",
+      "content_sha256" : "s",
+      "is_revoked" : "b",
+      "revoked_at" : "null",
+      "seen_accounts" : "n",
+      "created_at" : "s",
+      "last_seen_at" : "s",
+      "dedup_key" : "null",
+      "content_raw" : "null",
+      "sources" : [ {
+        "account" : "s",
+        "shard" : "s",
+        "local_id" : "s"
+      } ],
+      "attachments" : "null"
+    } ],
+    "next_cursor" : "null",
+    "has_more" : "b"
+  },
+  "message.search" : {
+    "list" : [ {
+      "id" : "s",
+      "chat_username" : "s",
+      "is_group" : "b",
+      "server_id" : "s",
+      "server_id_raw" : "null",
+      "sender_username" : "s",
+      "sender_source" : "s",
+      "type_code" : "s",
+      "type_name" : "s",
+      "create_time" : "s",
+      "create_time_raw" : "s",
+      "body" : "s",
+      "content_sha256" : "s",
+      "is_revoked" : "b",
+      "revoked_at" : "s",
+      "seen_accounts" : "n",
+      "created_at" : "s",
+      "last_seen_at" : "s",
+      "dedup_key" : "null",
+      "content_raw" : "null",
+      "sources" : [ {
+        "account" : "s",
+        "shard" : "s",
+        "local_id" : "s"
+      } ],
+      "attachments" : "null"
+    } ],
+    "next_cursor" : "s",
+    "has_more" : "b"
+  },
+  "reg_code.issue" : {
+    "code" : "s",
+    "id" : "s",
+    "expires_at" : "s"
+  },
+  "reg_code.list" : {
+    "list" : [ {
+      "id" : "s",
+      "label" : "s",
+      "pre_bound_account" : "s",
+      "expires_at" : "s",
+      "used_at" : "s",
+      "used_by" : "s",
+      "created_at" : "s",
+      "is_deleted" : "n"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "reg_code.revoke" : { },
+  "schedule.create" : {
+    "task_schedule_id" : "s"
+  },
+  "schedule.get" : {
+    "id" : "s",
+    "account" : "s",
+    "task_type" : "s",
+    "target" : "s",
+    "interval_seconds" : "n",
+    "daily_at" : "null",
+    "priority" : "n",
+    "payload" : { },
+    "activity_window_days" : "n",
+    "enabled" : "n",
+    "last_materialized_at" : "null",
+    "next_materialize_at" : "s",
+    "created_at" : "s",
+    "updated_at" : "s"
+  },
+  "schedule.list" : [ {
+    "id" : "s",
+    "account" : "s",
+    "task_type" : "s",
+    "target" : "s",
+    "interval_seconds" : "n",
+    "daily_at" : "null",
+    "priority" : "n",
+    "payload" : { },
+    "activity_window_days" : "n",
+    "enabled" : "n",
+    "last_materialized_at" : "s",
+    "next_materialize_at" : "s",
+    "created_at" : "null",
+    "updated_at" : "null"
+  } ],
+  "schedule.update" : { },
+  "statistic.daily" : {
+    "days" : "n",
+    "timezone" : "s",
+    "list" : [ {
+      "day" : "s",
+      "batches" : "n",
+      "failed" : "n",
+      "messages" : "n",
+      "inserted" : "n"
+    } ]
+  },
+  "statistic.dedup" : {
+    "list" : [ {
+      "message_id" : "s",
+      "chat_username" : "s",
+      "server_id" : "null",
+      "dedup_key" : "s",
+      "sender_username" : "s",
+      "create_time" : "s",
+      "type_name" : "s",
+      "source_accounts" : "s",
+      "accounts" : [ "s" ]
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "status.get" : {
+    "accounts" : [ {
+      "account" : "s",
+      "hostname" : "s",
+      "client_version" : "s",
+      "last_sync_at" : "s",
+      "last_seen_at" : "s"
+    } ],
+    "fb_pending_count" : "s",
+    "suspect_duplicate_count" : "s",
+    "recent_batches" : [ {
+      "id" : "s",
+      "account" : "s",
+      "batch_ref" : "s",
+      "started_at" : "s",
+      "duration_ms" : "n",
+      "n_messages" : "n",
+      "n_inserted" : "n",
+      "n_merged" : "n",
+      "status" : "s"
+    } ],
+    "subscription_deliveries" : {
+      "pending_count" : "s",
+      "dispatched_count" : "s",
+      "dead_count" : "s",
+      "last_delivered_at" : "s"
+    }
+  },
+  "subscription.create" : {
+    "subscription" : {
+      "id" : "s",
+      "consumer_id" : "s",
+      "name" : "s",
+      "filter" : "s",
+      "filter_hash" : "s",
+      "delivery_mode" : "s",
+      "webhook_url" : "null",
+      "order_mode" : "s",
+      "visible_seconds" : "n",
+      "max_attempts" : "n",
+      "backoff_base_seconds" : "n",
+      "enabled" : "n",
+      "created_at" : "s"
+    },
+    "already_exists" : "b"
+  },
+  "subscription.delete" : { },
+  "subscription.get" : {
+    "id" : "s",
+    "consumer_id" : "s",
+    "name" : "s",
+    "filter" : "s",
+    "filter_hash" : "s",
+    "delivery_mode" : "s",
+    "webhook_url" : "null",
+    "order_mode" : "s",
+    "visible_seconds" : "n",
+    "max_attempts" : "n",
+    "backoff_base_seconds" : "n",
+    "enabled" : "n",
+    "created_at" : "s"
+  },
+  "subscription.list" : {
+    "list" : [ {
+      "id" : "s",
+      "consumer_id" : "s",
+      "name" : "s",
+      "filter" : "s",
+      "filter_hash" : "s",
+      "delivery_mode" : "s",
+      "webhook_url" : "null",
+      "order_mode" : "s",
+      "visible_seconds" : "n",
+      "max_attempts" : "n",
+      "backoff_base_seconds" : "n",
+      "enabled" : "n",
+      "created_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "subscription.update" : {
+    "id" : "s",
+    "consumer_id" : "s",
+    "name" : "s",
+    "filter" : "s",
+    "filter_hash" : "s",
+    "delivery_mode" : "s",
+    "webhook_url" : "null",
+    "order_mode" : "s",
+    "visible_seconds" : "n",
+    "max_attempts" : "n",
+    "backoff_base_seconds" : "n",
+    "enabled" : "n",
+    "created_at" : "s"
+  },
+  "task.cancel" : { },
+  "task.create" : {
+    "task_id" : "s"
+  },
+  "task.list" : {
+    "list" : [ {
+      "id" : "s",
+      "task_type" : "s",
+      "account" : "s",
+      "target" : "s",
+      "priority" : "n",
+      "status" : "s",
+      "attempts" : "n",
+      "max_attempts" : "n",
+      "lease_id" : "s",
+      "lease_until" : "s",
+      "payload" : { },
+      "result" : { },
+      "last_error" : "s",
+      "dispatched_at" : "s",
+      "finished_at" : "s",
+      "schedule_id" : "null",
+      "created_at" : "s",
+      "updated_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "task.reset" : { },
+  "task_run.list" : {
+    "list" : [ {
+      "id" : "s",
+      "task_id" : "s",
+      "attempt_no" : "n",
+      "lease_id" : "s",
+      "account" : "s",
+      "started_at" : "s",
+      "finished_at" : "s",
+      "outcome" : "s",
+      "result" : { },
+      "error" : "s",
+      "created_at" : "s"
+    } ],
+    "total" : "s",
+    "page" : "s",
+    "page_size" : "s",
+    "has_more" : "b"
+  },
+  "token.issue" : {
+    "access_token" : "s",
+    "refresh_token" : "s",
+    "expires_at" : "s"
+  }
+}

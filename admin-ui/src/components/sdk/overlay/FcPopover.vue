@@ -21,7 +21,7 @@ defineOptions({ name: 'FcPopover' })
  * - 抽屉贴屏幕边那一侧自动去圆角
  * - 桌面/手机共享同一个开关状态 (v-model:open 或 :active+@toggle)
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useResponsive } from '@/composables'
 import { useBodyScrollLock } from '@/composables'
 
@@ -109,6 +109,17 @@ useBodyScrollLock(computed(() => innerOpen.value && !isMobile.value))
 
 const popperClassFull = computed(() => ['fc-popover-popper', props.popperClass].filter(Boolean).join(' '))
 const drawerClassFull = computed(() => ['fc-popover-drawer', props.drawerClass].filter(Boolean).join(' '))
+
+const triggerEl = ref<HTMLElement | null>(null)
+/**
+ * 手机上的触发器这一层自己要不要当按钮: 插槽里已经有按钮 / 链接时不当——点击会冒泡到这里把抽屉打开, 键盘交给那个按钮;
+ * 插槽里没有可聚焦的控件时才由这一层当按钮 (role=button, 能聚焦). 原先一律 role="button" tabindex="0",
+ * 等于在真按钮外面又套了一个按钮 (axe-core: nested-interactive): Tab 多停一次, 焦点落在一个看不见的框上.
+ */
+const ownButton = ref(false)
+onMounted(() => {
+  ownButton.value = !triggerEl.value?.querySelector('button, a[href], input, select, textarea, [role="button"], [tabindex]:not([tabindex="-1"])')
+})
 </script>
 
 <template>
@@ -131,7 +142,15 @@ const drawerClassFull = computed(() => ['fc-popover-drawer', props.drawerClass].
 
   <!-- 手机: trigger slot 外包 display:contents 接 click 打开 drawer -->
   <template v-else>
-    <div class="fc-popover-mobile-trigger" role="button" tabindex="0" @click="setOpen(true)" @keydown.enter="setOpen(true)" @keydown.space.prevent="setOpen(true)">
+    <div
+      ref="triggerEl"
+      class="fc-popover-mobile-trigger"
+      :role="ownButton ? 'button' : undefined"
+      :tabindex="ownButton ? 0 : undefined"
+      @click="setOpen(true)"
+      @keydown.enter.self.prevent="ownButton && setOpen(true)"
+      @keydown.space.self.prevent="ownButton && setOpen(true)"
+    >
       <slot name="trigger" :open="innerOpen" :toggle="toggle" />
     </div>
     <el-drawer

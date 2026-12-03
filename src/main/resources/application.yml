@@ -23,6 +23,33 @@ wx-sync:
   sub-per-sub-inflight: 4            # 同订阅在飞上限（PARALLEL 也生效——挂死消费者最多占 4 席，§5.3 v1.1）
   sub-delivered-retention-days: 30   # DELIVERED 行保留天数（§8 清理口径）
   sub-cleanup-batch: 5000            # 每轮清理删除上限（部分索引批删，§8）
+  # 消息化接口（MESSAGE_API_DESIGN：推送 / 拉取 / WebSocket）
+  msg:
+    max-push-messages: 100           # 单次推送条数上限（mc-api-spec：N ≤ 100 同步处理）
+    max-push-body-bytes: 67108864    # 推送请求体上限 64MiB（gzip 请求按解压后计；超出 → 批级 10505）
+    idempotency-ttl-seconds: 172800  # mid 幂等回执保留时长（同 Idempotency-Key 的 48h）
+    idempotency-max-reply-bytes: 262144   # 单条幂等回执落盘上限 256KiB：超过只去重不回放（大查询结果不占 Redis）
+    max-wait-ms: 30000               # HTTP 拉取 wait_ms 上限（WebSocket 放宽到 ws-max-wait-ms）
+    ws-max-wait-ms: 300000           # WebSocket 拉取 wait_ms 上限
+    max-pending-pulls: 256           # 同时挂起（长轮询等待中）的拉取上限；到了上限不排队，按限流同口径回绝（429 + 10500）
+    max-inline-blob-bytes: 1048576   # blob 内联 base64 缺省上限（缺省 1MiB，超出走字节通道）
+    max-inline-blob-hard-bytes: 33554432   # inline_max_bytes 可调上限（防把大文件读进堆）
+    ws:
+      enabled: true
+      auth-timeout-ms: 10000         # 连接后必须在此时长内收到 session.open，否则以 4408 关闭
+      renew-interval-ms: 600000      # 会话凭据复验 + 续闲置窗口的节拍（renew-increment 1800s 的 1/3）
+      max-sessions-per-subject: 16   # 同一主体并发连接上限（超出以 4409 关闭）。管理台的固定令牌是一个主体：
+                                      # 所有管理员的全部标签页共用这 16 个名额，超出的标签页退回 HTTP（没有实时刷新）
+      max-frame-bytes: 8388608       # 单个文本帧上限（容器缓冲上限与它是同一个值，超出以 1009 Message Too Big 关闭）
+      max-frames-per-minute: 600     # 单会话每分钟帧数上限（超出以 4429 关闭）
+      session-open-failures-per-minute: 10   # session.open 失败限次（每分钟每 IP，超出以 4429 关闭）
+      max-binary-blob-bytes: 67108864 # WebSocket 二进制通道可下发的 blob 上限 64MiB（更大的走 GET /v1/blobs/{sha256}）
+      heartbeat-interval-ms: 25000    # 服务端 Ping 节拍；连续两次没有 Pong 以 1001 关闭
+      allowed-origins: ""            # 额外放行的 Origin（逗号分隔；缺省只允许与管理台同源）
+    event:
+      fresh-window-seconds: 600      # 只有 create_time 落在此时长内的入库消息才产生 message.created（历史回填不产生）
+      retention-days: 7              # 事件表保留天数（每日清理）
+    summary-interval-ms: 300000      # 运行指标摘要日志的周期（§7.6）；指标本体按 type / stream 打标签，经 /actuator/metrics 读取
 
 spring:
   application:
@@ -102,34 +129,41 @@ framework4j:
         max-usage: -1
         auto-renew: true
         renew-increment: 1800
-  # Idempotency-Key 幂等（写接口 48h 重放返回同一响应）
-  # T7 接线（P1 修复）：path-patterns 原缺省 /api/**，/v1/** 根本不进拦截器（幂等形同虚设）；
-  # 收窄到 JSON 上报族，与 IdempotencyWiringConfig.URL_PATTERN（Filter 的 /v1/reports/*）同向——
-  # 拦截器命中路径必须被 body 缓存 Filter 覆盖，否则 hashBody 走 fail-secure 抛 IOException → 500。
-  # /v1/blobs/** 刻意不进 pattern：① PUT 内容寻址（sha256 即地址）+ append-only，重复 PUT 在
-  #   wx_blob 查重处幂等返回 exists，天然幂等，无需 Idempotency-Key；
-  # ② 不进 pattern 就不进 IdempotencyBodyCacheFilter（非 multipart 的 512MB octet-stream
-  #   否则会被整读进堆，OOM），字节全程流式落盘。
+  # Idempotency-Key 幂等：停用。它只服务过 JSON 上报族（/v1/reports/**），那批端点已随旧 REST 接口
+  # 一起拆除（2026-12-03）。现在的写入口各有各的幂等：消息化接口靠信封里的 mid
+  # （MessageIdempotencyStore，同样保留 48h），PUT /v1/blobs/{sha256} 是内容寻址 + append-only
+  # （重复 PUT 在 wx_blob 查重处幂等返回 exists）。不开它的另一个理由：幂等拦截器会把请求体整读进堆
+  # 做 body hash，blob 的 512MB 字节流绝不能走它。
   idempotency:
-    enabled: true
-    ttl-seconds: 172800
-    path-patterns:
-      - /v1/reports/**
-  # Lua 滑动窗口限流（默认激活；各接口配额在 Controller @RateLimit 上声明）
+    enabled: false
+  # Lua 滑动窗口限流（默认激活；REST 入口里只有 blob PUT 另有严格档，见 RateLimitQuotaConfig）
   rate-limit:
     enabled: true
     default-limit: 120            # API_DESIGN §9 查询接口 120 次/分钟
     default-window: "1m"
     default-scope: ip
     redis-name: default
-    # SUBSCRIPTION_DESIGN §6 v1.1 三件套之一：把订阅 POLL 域放行出框架缺省 120 档
-    # （否则 600/min 形同虚设——消费者按 SQS 式轮询拉取需要更高配额）；放宽档由
-    # RateLimitQuotaConfig.QuotaInterceptor 前缀档 600 接管（三件套之二）
     whitelist-paths:
-      - /v1/subscriptions/**
+      # 消息化接口按「消息类型 / 流」逐条限流（MessageRateLimiter，配额在 MessageType 目录），
+      # 不走按 URL 的缺省档；
+      # /v1/ws 是长连接入口（会话级限制在 MessageWebSocketHandler：并发会话数、帧预算、鉴权失败限次）
+      - /v1/push
+      - /v1/pull
+      - /v1/ws
   # SQL 语句 trace_id 前缀（默认激活）
   datasource:
     sql-tracing:
       enabled: true
       mode: ALL
       topic: wechat-sync-server
+
+# 运维端点（Spring Boot Actuator）：只承载消息化接口的运行指标（MESSAGE_API_DESIGN §7.6）
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics      # 只开这两项；两者都要求管理员令牌（MessageOpsGuard），匿名访问 401
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: never            # 只回 UP / DOWN，不暴露组件细节

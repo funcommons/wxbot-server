@@ -6,7 +6,7 @@ import jakarta.validation.constraints.Size;
 import java.util.List;
 
 /**
- * POST /v1/reports/messages 请求体（API_DESIGN §4.2）：顶层 {@code account} + {@code batch_ref} + chats[]。
+ * {@code message.report} 的 data（API_DESIGN §4.2）：顶层 {@code account} + {@code batch_ref} + chats[]。
  * JSON 字段名 snake_case 由 framework4j-web 全局 PropertyNamingStrategy 转换（record 组件用驼峰）。
  *
  * <p>类型纪律（§2.2）：{@code serverId}/{@code serverIdRaw}/{@code typeCode} 为 String（实测值超 JS

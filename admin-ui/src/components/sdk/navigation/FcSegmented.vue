@@ -24,7 +24,7 @@ defineOptions({ name: 'FcSegmented' })
  *     <FcSegmentedOption value="grid">网格</FcSegmentedOption>
  *   </FcSegmented>
  */
-import { computed } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 
 interface SegOption {
   value: string | number
@@ -68,13 +68,38 @@ function pick(v: string | number, optDisabled?: boolean) {
 }
 
 const sizeClass = computed(() => `size-${props.size}`)
+
+const rootEl = ref<HTMLElement | null>(null)
+
+/**
+ * [本项目补丁] 键盘：radiogroup 的标准按键。只有选中项在 Tab 序列里（游走 tabindex），
+ * 不接方向键的话键盘用户根本换不了选项。← ↑ → ↓ 循环移动，Home / End 跳到两头；移动即选中。
+ */
+function onKey(e: KeyboardEvent) {
+  const step = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1
+    : e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 0
+  if (!step && e.key !== 'Home' && e.key !== 'End') return
+  const items = [...(rootEl.value?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
+    .filter((b) => !b.disabled)
+  if (!items.length) return
+  e.preventDefault()
+  const at = items.indexOf(document.activeElement as HTMLButtonElement)
+  const next = e.key === 'Home' ? items[0]
+    : e.key === 'End' ? items[items.length - 1]
+      : items[(at + step + items.length) % items.length]
+  if (!next || next === document.activeElement) return
+  next.click()
+  nextTick(() => rootEl.value?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]')?.focus())
+}
 </script>
 
 <template>
   <div
+    ref="rootEl"
     class="fc-segmented"
     :class="[sizeClass, { 'is-block': block, 'is-disabled': disabled }]"
     role="radiogroup"
+    @keydown="onKey"
   >
     <template v-if="options.length">
       <button

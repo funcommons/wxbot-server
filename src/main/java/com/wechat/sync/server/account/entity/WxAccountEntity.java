@@ -39,9 +39,6 @@ public class WxAccountEntity {
     /** 静态令牌模式可空；framework4j-accesstoken 模式下令牌态在 Redis */
     private String apiKeyHash;
 
-    /** 最近一次成功同步（游标推进） */
-    private OffsetDateTime lastSyncAt;
-
     /** 最近一次心跳/上报 */
     private OffsetDateTime lastSeenAt;
 

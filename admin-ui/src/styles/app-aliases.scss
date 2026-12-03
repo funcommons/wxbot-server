@@ -8,12 +8,15 @@ html {
   --app-primary: var(--brand-primary);
   --app-on-primary: var(--brand-on-primary, #ffffff);
 
-  // 文字
+  // 文字。三 / 四级不直接用品牌给的那两档：多数品牌把它们调得很浅（浅色下只有 2–3:1），而页面里拿它们
+  // 当「辅助信息」的正文字用（时间、摘要、提示、空态说明），不到 WCAG AA 要求的 4.5:1。这里改为由品牌的
+  // 正文色和页面底色调出来：同色相、按比例压浅，哪个品牌、明暗哪种配色下都在 4.5:1 以上
+  // （admin-ui/scripts/a11y-check.mjs 逐品牌实测）。
   --app-text: var(--brand-text-primary);
   --app-text-primary: var(--brand-text-primary);
   --app-text-secondary: var(--brand-text-secondary);
-  --app-text-tertiary: var(--brand-text-tertiary);
-  --app-text-quaternary: var(--brand-text-quaternary);
+  --app-text-tertiary: color-mix(in srgb, var(--brand-text-primary) 72%, var(--brand-bg-page));
+  --app-text-quaternary: color-mix(in srgb, var(--brand-text-primary) 66%, var(--brand-bg-page));
 
   // 背景
   --app-bg-page: var(--brand-bg-page);
@@ -41,11 +44,22 @@ html {
   --app-radius-chip: 999px;
   --app-radius-full: 999px;
 
-  // 语义色
+  // 语义色（底色档）：给浅底的底、状态点、错误边框、实底按钮的底用
   --app-color-success: #22c55e;
   --app-color-warning: #f59e0b;
-  --app-color-danger: #ef4444;
+  --app-color-danger: #dc2626;
   --app-color-info: #6b7280;
+
+  // 文字档：当文字用时（标签 / 徽标上的字、危险文字钮、错误提示、链接样式的字）饱和色直接用往往不够深，
+  // 这里固定取深一档；深色配色下在 _themes.scss 里换成亮一档。主色是在品牌主色的深一档上再压一点黑：
+  // 橙、浅蓝这类亮主色只压一档还不到 4.5:1
+  --app-primary-text: color-mix(in srgb, var(--brand-primary-dark, var(--brand-primary)) 85%, black);
+  --app-success-text: #166534;
+  --app-warning-text: #92400e;
+  --app-danger-text: #b42318;
+  --app-info-text: var(--app-text-tertiary);
+  // 危险按钮的实底：白字要压得住（#ef4444 上放白字只有 3.8:1）
+  --app-danger-fill: #c62a2a;
 
   // 字号
   --app-font-size-base: 14px;

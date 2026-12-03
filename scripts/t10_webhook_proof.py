@@ -17,6 +17,10 @@
      ——验证 §5.1 v1.1 裁决口径「服务端用库存 hash 签、消费方拿明文自行 sha256 作 key」；
   3. 逐字节保真：收到的体 == 服务端 payloadJson 原文（禁止重序列化）；
   4. 投递计数：recorder 计数 == 投递行数（stub webhook 计数口径）。
+
+入口说明：旧 REST 同步接口已于 2026-12-03 拆除，本脚本全程走消息化接口
+（POST /v1/push，客户端见同目录 msg_api.py）；验收内容与判定一字未改。
+令牌文件里放的是 admin / client 的 access token（脚本只读不轮换）。
 """
 
 import argparse
@@ -26,19 +30,12 @@ import io
 import json
 import sys
 import time
-import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from msg_api import MessageApi  # noqa: E402
 
 BASE = "http://127.0.0.1:8080"
-
-
-def request(method, url, body=None, token=None, timeout=30):
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
 
 
 def read_token(path):
@@ -47,6 +44,7 @@ def read_token(path):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default=BASE)
     ap.add_argument("--admin-token-file", default=".t10_admin_access.txt")
     ap.add_argument("--client-token-file", default=".t10_client_token.txt")
     ap.add_argument("--account", default="wxid_c00pwixax7xv22_8316")
@@ -54,11 +52,16 @@ def main():
     ap.add_argument("--recorded", default="scripts/t10_webhook_recorded.json")
     args = ap.parse_args()
 
+    api = MessageApi(args.base, timeout=30)
     admin = read_token(args.admin_token_file)
     client = read_token(args.client_token_file)
     stamp = int(time.time())
     chat = f"t10_hook_chat_{stamp}"
     failures = []
+
+    def call(mtype, data, token):
+        """一条管理 / 上报消息 → 它的回执 {code, message, data, trace_id}（与旧信封同位）。"""
+        return api.one(mtype, data, token)
 
     # recorder 的记录文件是**累计**的（进程内 RECORDS 列表），故先取基线计数，再用增量判定
     def post_count():
@@ -76,25 +79,25 @@ def main():
             failures.append(f"{step}: {detail}")
 
     # 消费者（只要 WEBHOOK 凭据）
-    env = request("POST", BASE + "/v1/consumers", {
+    env = call("consumer.create", {
         "name": f"t10_hook_consumer_{stamp}", "enable_poll": False, "enable_webhook": True,
-    }, token=admin)
-    consumer = env["data"]
-    secret = consumer["webhook_secret"]
-    log(bool(secret), "A 建消费者（只出 WEBHOOK 密钥）", f"secret 前 6 位 {secret[:6]}…")
+    }, admin)
+    consumer = env.get("data") or {}
+    secret = consumer.get("webhook_secret")
+    log(bool(secret), "A 建消费者（只出 WEBHOOK 密钥）", f"secret 前 6 位 {(secret or '')[:6]}…")
 
-    env = request("POST", BASE + "/v1/subscriptions", {
-        "consumer_id": consumer["id"], "name": f"t10_hook_sub_{stamp}",
+    env = call("subscription.create", {
+        "consumer_id": consumer.get("id"), "name": f"t10_hook_sub_{stamp}",
         "filter": {"chats": [chat]}, "delivery_mode": "WEBHOOK",
         "webhook_url": args.webhook_url, "visible_seconds": 60,
         "max_attempts": 3, "backoff_base_seconds": 5,
-    }, token=admin)
-    sub = env["data"]["subscription"]
-    log(env["code"] == 0 and sub.get("webhook_url") == args.webhook_url,
-        "B 建 WEBHOOK 订阅", f"sub_id={sub['id']} url={sub.get('webhook_url')}")
+    }, admin)
+    sub = (env.get("data") or {}).get("subscription") or {}
+    log(env.get("code") == 0 and sub.get("webhook_url") == args.webhook_url,
+        "B 建 WEBHOOK 订阅", f"sub_id={sub.get('id')} url={sub.get('webhook_url')}")
 
     body_text = f"t10hook {stamp} proof"
-    env = request("POST", BASE + "/v1/reports/messages", {
+    env = call("message.report", {
         "account": args.account, "batch_ref": f"t10_hook_{stamp}",
         "chats": [{"chat_username": chat, "messages": [{
             "shard": "t10hook.db", "local_id": 1, "server_id": str(8_100_000_000 + stamp),
@@ -104,17 +107,18 @@ def main():
             "content_sha256": hashlib.sha256(body_text.encode("utf-8")).hexdigest(),
             "is_revoked": False,
         }]}],
-    }, token=client)
+    }, client)
     inserted = sum(1 for r in (env.get("data") or {}).get("results") or []
                    if r.get("action") == "inserted")
-    log(inserted == 1, "C 上报 1 条消息（触发 ingest 钩子）", f"inserted={inserted}")
+    log(inserted == 1, "C 上报 1 条消息（触发 ingest 钩子）",
+        f"inserted={inserted}" + ("" if env.get("code") == 0 else
+                                  f" code={env.get('code')} {env.get('message')}"))
 
-    # 等投递终态
+    # 等投递终态（匹配器快照由调度器每 30 秒刷新：建好订阅到首次匹配最长要等一轮）
     deadline = time.time() + 60
     rows = []
     while time.time() < deadline:
-        env = request("GET", BASE + f"/v1/subscriptions/{sub['id']}/deliveries?page=1&page_size=10",
-                      token=admin)
+        env = call("delivery.list", {"subscription_id": sub.get("id"), "page": 1, "page_size": 10}, admin)
         rows = (env.get("data") or {}).get("list") or []
         if rows and rows[0].get("status") in ("DELIVERED", "DEAD"):
             break
@@ -142,7 +146,7 @@ def main():
         log(bool(sig and ts and did), "E 三件头齐全",
             f"signature={'有' if sig else '无'} timestamp={ts} delivery={did}")
         # 消费方独立复算：key = sha256hex(secret 明文)
-        key = hashlib.sha256(secret.encode("utf-8")).hexdigest().encode("ascii")
+        key = hashlib.sha256((secret or "").encode("utf-8")).hexdigest().encode("ascii")
         data = (ts + "." + rec["body"]).encode("utf-8")
         expect = "sha256=" + hmac.new(key, data, hashlib.sha256).hexdigest()
         log(hmac.compare_digest(expect, sig), "F 签名独立复算一致",
@@ -157,8 +161,8 @@ def main():
             f"本轮新增 POST {delta} 次（累计 {len(posts)}，基线 {baseline_posts}）")
 
     # 清理
-    request("DELETE", BASE + f"/v1/subscriptions/{sub['id']}", token=admin)
-    request("DELETE", BASE + f"/v1/consumers/{consumer['id']}", token=admin)
+    call("subscription.delete", {"subscription_id": sub.get("id")}, admin)
+    call("consumer.delete", {"consumer_id": consumer.get("id")}, admin)
 
     if failures:
         print(f"\n=== 取证失败 {len(failures)} 项 ===")

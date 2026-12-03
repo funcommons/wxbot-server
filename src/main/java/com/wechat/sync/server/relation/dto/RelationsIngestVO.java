@@ -1,7 +1,7 @@
 package com.wechat.sync.server.relation.dto;
 
 /**
- * POST /v1/reports/relations 响应 data（API_DESIGN §4.1）。
+ * {@code relation.report} 回执 data（API_DESIGN §4.1）。
  *
  * <p>字段驼峰命名，线上由 framework4j-web 转 snake_case（account / upserted.contacts / …）。
  * upserted 计数 = 实际写入（insert 或 update 命中）的行数，缺省数组计 0。

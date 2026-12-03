@@ -1,29 +1,37 @@
 package com.wechat.sync.server.subscription.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wechat.sync.server.common.PageVO;
 import com.wechat.sync.server.common.WxErrorCode;
 import com.wechat.sync.server.message.entity.WxMessageAttachmentEntity;
 import com.wechat.sync.server.message.entity.WxMessageEntity;
 import com.wechat.sync.server.message.mapper.WxMessageAttachmentMapper;
 import com.wechat.sync.server.message.mapper.WxMessageMapper;
+import com.wechat.sync.server.msg.event.DomainEvents;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryRowVO;
 import com.wechat.sync.server.subscription.entity.WxConsumerEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionDeliveryEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
 import com.wechat.sync.server.subscription.mapper.WxConsumerMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionDeliveryMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionMapper;
+import com.wechat.sync.server.subscription.support.SubPathIds;
 import fun.commons.framework4j.api.ApiCode;
 import fun.commons.framework4j.web.ApiException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -34,8 +42,9 @@ import java.util.stream.Collectors;
  *
  * <p>职责边界：本类只做「认领 + 组装 + 汇报 + 救济」——HTTP 外呼与 HMAC 签名属 T10-5
  * {@code WebhookDispatcher}，@Scheduled 拨轮属 T10-5 {@code SubscriptionSchedulerConfig}；
- * consumer Bearer 鉴权入口在本类（{@link #authenticateConsumer}），Controller（T10-6）调用后
- * 把 consumer 实体传进来，不重复查库。
+ * consumer 的 poll_token 鉴权入口在本类（{@link #authenticateConsumer}），消息接口的网关
+ * （{@code MessageAuthenticator}）调用后把 consumer 主体带在 {@code MessagePrincipal} 里传下来；
+ * 投递列表这个管理端只读视图也在本类（{@link #listDeliveries}）。
  */
 @Slf4j
 @Service
@@ -58,6 +67,9 @@ public class DeliveryService {
     private static final int PULL_MAX_CAP = 500;
     /** error 落库长度约定（§5.2：异常摘要 ≤512 字符） */
     private static final int ERROR_MAX_LEN = 512;
+    /** 投递列表 status 过滤闭集（§4 状态机；管理员手输错误 → 10102） */
+    private static final Set<String> DELIVERY_STATUS_FILTERS =
+            Set.of(ST_PENDING, ST_DISPATCHED, ST_DELIVERED, ST_DEAD);
 
     private final WxSubscriptionDeliveryMapper deliveryMapper;
     private final WxSubscriptionMapper subscriptionMapper;
@@ -66,6 +78,14 @@ public class DeliveryService {
     private final WxMessageAttachmentMapper attachmentMapper;
     private final ObjectMapper objectMapper;
 
+    /**
+     * 领域事件出口（消息化接口的事件流与长轮询唤醒，MESSAGE_API_DESIGN §5.5；可选依赖）。
+     * <b>字段注入而非构造器注入</b>：本类构造器被既有单测直接 {@code new}，加参数即破坏既有测试；
+     * 事件流是增强能力，缺省 null 零行为（守卫见 {@link #publishChanged} / {@link #publishClaimed}）。
+     */
+    @Autowired(required = false)
+    private DomainEvents domainEvents;
+
     // ============================================================ consumer 鉴权
 
     /**
@@ -73,7 +93,7 @@ public class DeliveryService {
      * sha256(所持令牌) 与 {@code token_hash} 比对（哈希入库口径，同 wx_account.api_key_hash）。
      *
      * @throws ApiException 10300（FORBIDDEN，消息点名 {@code consumer_token}；设计 §6 的
-     *                      error[].field 粒度由 Controller 层补齐，服务层统一消息口径）
+     *                      error[].field 粒度由调用层补齐，服务层统一消息口径）
      */
     public WxConsumerEntity authenticateConsumer(String token) {
         String trimmed = token == null ? "" : token.trim();
@@ -105,6 +125,7 @@ public class DeliveryService {
      */
     public List<DeliveryVOs.WebhookDeliveryTask> dispatchDue(int limit, int perSubInflight) {
         List<WxSubscriptionDeliveryEntity> claimed = deliveryMapper.claimDueWebhook(limit, perSubInflight);
+        publishClaimed(claimed);
         if (claimed.isEmpty()) {
             return List.of();
         }
@@ -156,6 +177,7 @@ public class DeliveryService {
             return replay;
         }
         if (deliveryMapper.completeDelivered(deliveryId, leaseId, responseCode) > 0) {
+            publishChanged(row, ST_DELIVERED, row.getAttempts());
             return new WebhookReportResult(false, ST_DELIVERED);
         }
         WebhookReportResult after = replayOrLeaseLost(requireDelivery(deliveryId), deliveryId, leaseId);
@@ -193,15 +215,40 @@ public class DeliveryService {
             }
             throw WxErrorCode.deliveryLeaseLost(deliveryId);
         }
+        String status = attempts >= maxAttempts ? ST_DEAD : ST_PENDING;
+        publishChanged(row, status, attempts);
         log.info("[Delivery] webhook 失败汇报 delivery={} attempts={}/{}（{}）",
                 deliveryId, attempts, maxAttempts,
                 attempts >= maxAttempts ? "DEAD" : "退避重排");
-        return new WebhookReportResult(false, attempts >= maxAttempts ? ST_DEAD : ST_PENDING);
+        return new WebhookReportResult(false, status);
     }
 
-    /** 过期在飞租约回收（§4，30s 调度接线属 T10-5）。@return 回收行数 */
+    /**
+     * 过期在飞租约回收（§4，30s 调度接线属 T10-5）。@return 回收行数
+     *
+     * <p>事件流接线：先读出将被回收的行（仅当事件出口存在时才查），回收后按归宿逐行发
+     * {@code delivery.changed} 并唤醒相关消费者的拉取长轮询。
+     */
     public int sweepExpired() {
-        return deliveryMapper.sweepExpiredLeases();
+        List<WxSubscriptionDeliveryEntity> expired = domainEvents == null ? List.of()
+                : deliveryMapper.selectList(new LambdaQueryWrapper<WxSubscriptionDeliveryEntity>()
+                        .eq(WxSubscriptionDeliveryEntity::getStatus, ST_DISPATCHED)
+                        .lt(WxSubscriptionDeliveryEntity::getLeaseUntil, OffsetDateTime.now()));
+        int swept = deliveryMapper.sweepExpiredLeases();
+        if (domainEvents != null && !expired.isEmpty()) {
+            domainEvents.deliveriesChanged(expired.stream()
+                    .map(r -> new DomainEvents.DeliveryChange(r.getId(), r.getSubscriptionId(), r.getConsumerId(),
+                            sweepTarget(r), r.getAttempts()))
+                    .toList());
+        }
+        return swept;
+    }
+
+    /** 回收归宿（口径同 sweepExpiredLeases 的 CASE）：attempts ≥ max_attempts → DEAD，否则 PENDING。 */
+    private static String sweepTarget(WxSubscriptionDeliveryEntity row) {
+        int attempts = row.getAttempts() == null ? 0 : row.getAttempts();
+        int max = row.getMaxAttempts() == null ? 1 : row.getMaxAttempts();
+        return attempts >= max ? ST_DEAD : ST_PENDING;
     }
 
     // ============================================================ POLL（§6）
@@ -220,6 +267,7 @@ public class DeliveryService {
         requirePollMode(sub);
         int capped = requirePullMax(max);
         List<WxSubscriptionDeliveryEntity> rows = deliveryMapper.claimForPull(subscriptionId, capped);
+        publishClaimed(rows);
         Map<Long, WxMessageEntity> messages = selectMessages(messageIds(rows));
         Map<Long, List<DeliveryVOs.DeliveryAttachmentVO>> attachments = selectAttachments(messageIds(rows));
         boolean hasMore = deliveryMapper.countDuePending(subscriptionId) > 0;
@@ -259,6 +307,7 @@ public class DeliveryService {
         }
         // POLL ack 无 HTTP 响应 → responseCode 传 null（该列保持 NULL，与 WEBHOOK 成功行可区分）
         if (deliveryMapper.completeDelivered(item.deliveryId(), item.leaseId(), null) > 0) {
+            publishChanged(row, ST_DELIVERED, row.getAttempts());
             return new DeliveryVOs.AckItemResult(item.deliveryId(), true, false, null);
         }
         WebhookReportResult after = replayOrLeaseLost(requireDelivery(item.deliveryId()),
@@ -298,11 +347,14 @@ public class DeliveryService {
         int attempts = row.getAttempts() == null ? 1 : row.getAttempts();
         int maxAttempts = row.getMaxAttempts() == null ? 1 : row.getMaxAttempts();
         int updated;
+        String target;
         if (attempts >= maxAttempts) {
             updated = deliveryMapper.failDead(item.deliveryId(), item.leaseId(), null, "nack: 重试额度用尽");
+            target = ST_DEAD;
         } else {
             int backoff = attempts <= 1 ? 0 : nextBackoffSeconds(base, attempts);
             updated = deliveryMapper.requeueForRetry(item.deliveryId(), item.leaseId(), backoff, null, "nack");
+            target = ST_PENDING;
         }
         if (updated == 0) {
             WebhookReportResult after = replayOrLeaseLost(requireDelivery(item.deliveryId()),
@@ -313,6 +365,7 @@ public class DeliveryService {
             return new DeliveryVOs.AckItemResult(item.deliveryId(), false, false,
                     "10606 投递租约已失效（delivery_id=" + item.deliveryId() + "）");
         }
+        publishChanged(row, target, attempts);
         return new DeliveryVOs.AckItemResult(item.deliveryId(), true, false, null);
     }
 
@@ -322,9 +375,33 @@ public class DeliveryService {
      */
     public int requeueDead(long subscriptionId, long consumerId) {
         requireOwnedSubscription(subscriptionId, consumerId);
+        // 事件流接线：仅当事件出口存在时才预读被重排的行（回收后逐行发事件）
+        List<WxSubscriptionDeliveryEntity> dead = domainEvents == null ? List.of()
+                : deliveryMapper.selectList(new LambdaQueryWrapper<WxSubscriptionDeliveryEntity>()
+                        .eq(WxSubscriptionDeliveryEntity::getSubscriptionId, subscriptionId)
+                        .eq(WxSubscriptionDeliveryEntity::getStatus, ST_DEAD));
         int rows = deliveryMapper.requeueDeadRows(subscriptionId);
+        if (domainEvents != null && !dead.isEmpty()) {
+            domainEvents.deliveriesChanged(dead.stream()
+                    .map(r -> new DomainEvents.DeliveryChange(r.getId(), r.getSubscriptionId(),
+                            r.getConsumerId(), ST_PENDING, 0))
+                    .toList());
+        }
         log.info("[Delivery] 死信重排 subscription={} rows={}", subscriptionId, rows);
         return rows;
+    }
+
+    /**
+     * 死信重排的管理端入口（{@code delivery.requeue_dead}）：把订阅行自带的 consumer_id 回填给
+     * {@link #requeueDead} 做归属校验——admin 本身可信，校验保留以复用同一状态机路径。
+     * 订阅行不存在 → 10605。
+     */
+    public int requeueDeadAsAdmin(long subscriptionId) {
+        WxSubscriptionEntity subscription = subscriptionMapper.selectById(subscriptionId);
+        if (subscription == null) {
+            throw WxErrorCode.subscriptionNotFound("订阅", subscriptionId);
+        }
+        return requeueDead(subscriptionId, subscription.getConsumerId());
     }
 
     /**
@@ -345,8 +422,99 @@ public class DeliveryService {
             throw new ApiException(ApiCode.STATE_CONFLICT,
                     "redeliver 竞态失败，行已离开 DELIVERED: " + deliveryId);
         }
+        publishChanged(row, ST_PENDING, row.getAttempts());
         log.info("[Delivery] 误投重投 delivery={}（attempts 续算 {}）", deliveryId, row.getAttempts());
         return deliveryId;
+    }
+
+    /**
+     * 误投重投的管理端入口（{@code delivery.redeliver}）：把投递行自带的 consumer_id 回填给
+     * {@link #redeliver} 做归属校验。行不存在 → 10605（{@link #requireDelivery}）。
+     */
+    public long redeliverAsAdmin(long deliveryId) {
+        return redeliver(deliveryId, requireDelivery(deliveryId).getConsumerId());
+    }
+
+    // ============================================================ POLL 多订阅（消息化接口 delivery 流）
+
+    /**
+     * 多订阅拉取（MESSAGE_API_DESIGN §6.2 规则 4）：一次覆盖同一消费者的多个 POLL 订阅，
+     * 批内按 {@code (next_attempt_at, id)} 升序——同一订阅内保持先后，跨订阅按到期时间归并。
+     * 认领语义与 {@link #pull} 完全相同（可见性租约、attempts +1、独立 lease_id）。
+     *
+     * @param subscriptionIds 订阅白名单；null / 空 = 该消费者的全部 POLL 订阅。
+     *                        显式给出时逐个校验归属与投递形式（10605 / 10300 / 10402，码同 {@link #pull}）
+     * @return 认领到的投递（按到期序）；无货返回空表
+     */
+    public List<MultiPullItem> pullMulti(long consumerId, List<Long> subscriptionIds, int max) {
+        List<Long> scope = requireOwnedPollSubscriptions(consumerId, subscriptionIds);
+        int capped = requirePullMax(max);
+        List<WxSubscriptionDeliveryEntity> rows = deliveryMapper.claimForPullMulti(consumerId, scope, capped);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        publishClaimed(rows);
+        Map<Long, WxMessageEntity> messages = selectMessages(messageIds(rows));
+        Map<Long, List<DeliveryVOs.DeliveryAttachmentVO>> attachments = selectAttachments(messageIds(rows));
+        List<MultiPullItem> items = new ArrayList<>(rows.size());
+        for (WxSubscriptionDeliveryEntity row : rows) {
+            items.add(new MultiPullItem(row.getId(), row.getSubscriptionId(), row.getLeaseId(),
+                    row.getAttempts() == null ? 1 : row.getAttempts(), row.getLeaseUntil(),
+                    buildMessageVO(messages.get(row.getMessageId()), attachments.get(row.getMessageId()))));
+        }
+        return items;
+    }
+
+    /** 多订阅拉取后是否还有到期可取的行（{@code has_more} 判定，口径同 {@link #pull}）。 */
+    public boolean hasDuePending(long consumerId, List<Long> subscriptionIds) {
+        List<Long> scope = requireOwnedPollSubscriptions(consumerId, subscriptionIds);
+        return deliveryMapper.countDuePendingMulti(consumerId, scope) > 0;
+    }
+
+    /** 多订阅拉取单项：在 {@link DeliveryVOs.PullItemVO} 之上带 subscription_id 与绝对租约到期时间。 */
+    public record MultiPullItem(long deliveryId, long subscriptionId, String leaseId, int attempt,
+                                OffsetDateTime leaseUntil, DeliveryVOs.DeliveryMessageVO message) {
+    }
+
+    /** 显式订阅白名单的校验：全部存在（10605）、属于该消费者（10300）、POLL 形式（10402）；去重保序。 */
+    private List<Long> requireOwnedPollSubscriptions(long consumerId, List<Long> subscriptionIds) {
+        if (subscriptionIds == null || subscriptionIds.isEmpty()) {
+            return null;
+        }
+        List<Long> distinct = subscriptionIds.stream().distinct().toList();
+        java.util.Set<Long> found = subscriptionMapper.selectBatchIds(distinct).stream()
+                .map(WxSubscriptionEntity::getId)
+                .collect(Collectors.toSet());
+        for (Long id : distinct) {
+            if (!found.contains(id)) {
+                throw WxErrorCode.subscriptionNotFound("订阅", id);
+            }
+        }
+        for (Long id : distinct) {
+            WxSubscriptionEntity sub = requireOwnedSubscription(id, consumerId);
+            requirePollMode(sub);
+        }
+        return distinct;
+    }
+
+    // ============================================================ 事件流接线（可选依赖）
+
+    /** 单行状态变化 → {@code delivery.changed}（回 PENDING 时顺带唤醒该消费者的拉取长轮询）。 */
+    private void publishChanged(WxSubscriptionDeliveryEntity row, String status, Integer attempt) {
+        if (domainEvents != null) {
+            domainEvents.deliveryChanged(row.getId(), row.getSubscriptionId(), row.getConsumerId(), status, attempt);
+        }
+    }
+
+    /** 一批认领结果 → 逐行 {@code delivery.changed(DISPATCHED)}。 */
+    private void publishClaimed(List<WxSubscriptionDeliveryEntity> rows) {
+        if (domainEvents == null || rows.isEmpty()) {
+            return;
+        }
+        domainEvents.deliveriesChanged(rows.stream()
+                .map(r -> new DomainEvents.DeliveryChange(r.getId(), r.getSubscriptionId(), r.getConsumerId(),
+                        ST_DISPATCHED, r.getAttempts() == null ? 1 : r.getAttempts()))
+                .toList());
     }
 
     /**
@@ -355,6 +523,28 @@ public class DeliveryService {
      */
     public WxSubscriptionDeliveryEntity getDelivery(long deliveryId) {
         return requireDelivery(deliveryId);
+    }
+
+    /**
+     * 投递列表（§4 死信管理视图 / §7 可观测，只读）：status 过滤闭集 PENDING/DISPATCHED/DELIVERED/DEAD
+     * （不分大小写，其它值 10102）；Offset 分页按 id 降序（新投递在前）。
+     *
+     * <p>订阅不存在 / 已软删不在这里拦——查出来的就是空页（与建订阅以来没有投递行同一个样子）；
+     * 需要「订阅必须存在」语义的救济操作（requeue-dead）各自先查订阅行。
+     */
+    public PageVO<DeliveryRowVO> listDeliveries(long subscriptionId, String status, long page, long pageSize) {
+        String statusFilter = SubPathIds.requireStatus(status, DELIVERY_STATUS_FILTERS);
+        PageVO.PageParams pp = PageVO.clamp(page, pageSize);
+        LambdaQueryWrapper<WxSubscriptionDeliveryEntity> wrapper =
+                new LambdaQueryWrapper<WxSubscriptionDeliveryEntity>()
+                        .eq(WxSubscriptionDeliveryEntity::getSubscriptionId, subscriptionId)
+                        .orderByDesc(WxSubscriptionDeliveryEntity::getId);
+        if (statusFilter != null) {
+            wrapper.eq(WxSubscriptionDeliveryEntity::getStatus, statusFilter);
+        }
+        Page<WxSubscriptionDeliveryEntity> result =
+                deliveryMapper.selectPage(new Page<>(pp.page(), pp.pageSize()), wrapper);
+        return PageVO.map(result.getRecords(), result.getTotal(), pp.page(), pp.pageSize(), DeliveryRowVO::from);
     }
 
     // ============================================================ 终态重放判定（口径同 TaskService.replayOrLeaseLost）

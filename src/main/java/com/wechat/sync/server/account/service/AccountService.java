@@ -7,6 +7,7 @@ import com.wechat.sync.server.account.dto.AccountRegisterRequest;
 import com.wechat.sync.server.account.dto.AccountVO;
 import com.wechat.sync.server.account.entity.WxAccountEntity;
 import com.wechat.sync.server.account.mapper.WxAccountMapper;
+import com.wechat.sync.server.message.mapper.WxSyncCursorMapper;
 import com.wechat.sync.server.common.PageVO;
 import fun.commons.framework4j.api.ApiCode;
 import fun.commons.framework4j.web.ApiException;
@@ -17,6 +18,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -39,6 +45,7 @@ public class AccountService {
 
     private final WxAccountMapper accountMapper;
     private final TokenService tokenService;
+    private final WxSyncCursorMapper cursorMapper;
 
     /**
      * 注册账号：预检查重 + INSERT 撞唯一索引兜底（并发下预检查不可靠——双方都可能通过
@@ -67,7 +74,8 @@ public class AccountService {
     }
 
     public AccountVO detail(String account) {
-        return AccountVO.from(require(account));
+        WxAccountEntity entity = require(account);
+        return AccountVO.from(entity).withLastSynced(lastSyncedTimes(List.of(entity.getAccount())));
     }
 
     public PageVO<AccountVO> list(long page, long pageSize) {
@@ -77,8 +85,28 @@ public class AccountService {
                 new LambdaQueryWrapper<WxAccountEntity>()
                         .eq(WxAccountEntity::getIsDeleted, NORMAL)
                         .orderByDesc(WxAccountEntity::getId));
-        return PageVO.map(result.getRecords(), result.getTotal(), params.page(), params.pageSize(),
-                AccountVO::from);
+        List<AccountVO> rows = result.getRecords().stream().map(AccountVO::from).toList();
+        Map<String, OffsetDateTime> synced = lastSyncedTimes(rows.stream().map(AccountVO::account).toList());
+        return PageVO.map(rows.stream().map(row -> row.withLastSynced(synced)).toList(), result.getTotal(),
+                params.page(), params.pageSize(), Function.identity());
+    }
+
+    /**
+     * 各账号的「最近同步时间」：取自游标镜像（{@code wx_sync_cursor} 每个会话分片一行，每有一批消息落库
+     * 就刷新），即该账号最近一次有消息入库的时间。只靠心跳 / 关系上报不会推进——活性看 last_seen_at。
+     * 没有任何游标的账号不在结果里（查不到 = null）。
+     */
+    public Map<String, OffsetDateTime> lastSyncedTimes(Collection<String> accounts) {
+        if (accounts == null || accounts.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, OffsetDateTime> out = new HashMap<>();
+        for (WxSyncCursorMapper.LastSynced row : cursorMapper.selectLastSynced(accounts)) {
+            if (row.account() != null && row.lastSyncAt() != null) {
+                out.put(row.account(), row.lastSyncAt());
+            }
+        }
+        return out;
     }
 
     @Transactional

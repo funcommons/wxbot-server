@@ -2,15 +2,20 @@ package com.wechat.sync.server.task.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.wechat.sync.server.account.entity.WxAccountEntity;
 import com.wechat.sync.server.account.mapper.WxAccountMapper;
 import com.wechat.sync.server.auth.AccountBinding;
+import com.wechat.sync.server.common.PageVO;
 import com.wechat.sync.server.common.WxErrorCode;
+import com.wechat.sync.server.msg.event.DomainEvents;
 import com.wechat.sync.server.relation.entity.WxConversationEntity;
 import com.wechat.sync.server.relation.mapper.WxConversationMapper;
+import com.wechat.sync.server.task.dto.TaskAdminVOs.TaskRunVO;
+import com.wechat.sync.server.task.dto.TaskAdminVOs.TaskVO;
 import com.wechat.sync.server.task.dto.TaskClaimVO;
 import com.wechat.sync.server.task.dto.TaskReportResult;
 import com.wechat.sync.server.task.entity.WxTaskEntity;
@@ -22,12 +27,14 @@ import com.wechat.sync.server.task.mapper.WxTaskScheduleMapper;
 import fun.commons.framework4j.api.ApiCode;
 import fun.commons.framework4j.web.ApiException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -41,8 +48,8 @@ import java.util.Set;
  *
  * <p>账号归属校验：client 汇报路径（claim/complete/fail/renew）先走
  * {@link AccountBinding#checkBound}（token↔入参一致，10300），再查行比对归属（10300）；
- * admin 路径（create/cancel/reset/计划 CRUD）不做绑定校验——admin 令牌 claims 无 account
- * 互斥键，角色校验由 Controller 层 {@code @RequiresToken(roles="admin")} 承担（T9-5）。
+ * admin 路径（create/cancel/reset/计划 CRUD/列表）不做绑定校验——admin 令牌 claims 无 account
+ * 互斥键，主体与角色的限定由消息接口网关按类型承担（{@code MessageType} 的主体白名单，T9-5）。
  */
 @Slf4j
 @Service
@@ -70,6 +77,13 @@ public class TaskService {
 
     /** 活动态：唯一索引防堆积与「可取消」的判定域 */
     private static final Set<String> ACTIVE_STATUSES = Set.of(ST_PENDING, ST_DISPATCHED, ST_RUNNING);
+
+    /**
+     * 任务列表 status 过滤值全域。FAILED 当前无写入方（fail 非重试直落 DEAD，§3 v1.1 口径），
+     * 保留为过滤值兼容 DDL 注释域与历史数据。
+     */
+    private static final Set<String> STATUS_FILTERS = Set.of(
+            ST_PENDING, ST_DISPATCHED, ST_RUNNING, ST_SUCCEEDED, "FAILED", ST_DEAD, ST_CANCELLED);
 
     /**
      * 可重放终态（§4.2 v1.1）：complete/fail 的「同 lease 重放返回同一终态」只对<b>客户端写下的</b>
@@ -104,6 +118,14 @@ public class TaskService {
 
     /** FULL_SCAN '*' 轮转每账号每轮取「最久未全扫」会话数 */
     private final int fullScanBatch;
+
+    /**
+     * 领域事件出口（消息化接口的事件流与任务流长轮询唤醒，MESSAGE_API_DESIGN §5.5；可选依赖）。
+     * <b>字段注入而非构造器注入</b>：本类构造器被既有单测直接 {@code new}，加参数即破坏既有测试；
+     * 事件流是增强能力，缺省 null 零行为（守卫见 {@link #publish} / {@link #publishAll}）。
+     */
+    @Autowired(required = false)
+    private DomainEvents domainEvents;
 
     public TaskService(WxTaskMapper taskMapper,
                        WxTaskRunMapper taskRunMapper,
@@ -156,6 +178,7 @@ public class TaskService {
         }
         if (!claimed.isEmpty()) {
             log.info("[Task] 认领 account={} count={}", account, claimed.size());
+            publishAll(claimed, account, ST_DISPATCHED);
         }
         return claimed.stream().map(TaskClaimVO::from).toList();
     }
@@ -187,6 +210,7 @@ public class TaskService {
             throw WxErrorCode.taskLeaseLost(taskId);
         }
         taskRunMapper.closeRun(taskId, leaseId, OUTCOME_SUCCEEDED, result, null);
+        publish(taskId, account, row.getTaskType(), ST_SUCCEEDED, row.getAttempts());
         return new TaskReportResult(false, ST_SUCCEEDED, result, null);
     }
 
@@ -223,6 +247,7 @@ public class TaskService {
             throw WxErrorCode.taskLeaseLost(taskId);
         }
         taskRunMapper.closeRun(taskId, leaseId, OUTCOME_FAILED, null, error);
+        publish(taskId, account, row.getTaskType(), target, row.getAttempts());
         return new TaskReportResult(false, target, null, error);
     }
 
@@ -248,6 +273,7 @@ public class TaskService {
             }
             throw WxErrorCode.taskLeaseLost(taskId);
         }
+        publish(taskId, account, row.getTaskType(), ST_RUNNING, row.getAttempts());
         return new TaskReportResult(false, ST_RUNNING, null, null);
     }
 
@@ -301,6 +327,7 @@ public class TaskService {
             return 0;
         }
         OffsetDateTime now = OffsetDateTime.now();
+        List<DomainEvents.TaskChange> changes = new ArrayList<>(expired.size());
         for (WxTaskEntity task : expired) {
             String target = decideFailTarget(true, task.getAttempts(), task.getMaxAttempts());
             taskMapper.update(null, new LambdaUpdateWrapper<WxTaskEntity>()
@@ -311,7 +338,10 @@ public class TaskService {
                     .set(WxTaskEntity::getLastError, "lease expired")
                     .set(WxTaskEntity::getUpdatedAt, now));
             taskRunMapper.markRunLost(task.getId(), task.getLeaseId(), "lease expired");
+            changes.add(new DomainEvents.TaskChange(task.getId(), task.getAccount(), task.getTaskType(),
+                    target, task.getAttempts()));
         }
+        publishAll(changes);
         log.info("[Task] 回收过期租约 count={}", expired.size());
         return expired.size();
     }
@@ -333,6 +363,7 @@ public class TaskService {
                 .isNotNull(WxTaskScheduleEntity::getNextMaterializeAt)
                 .le(WxTaskScheduleEntity::getNextMaterializeAt, now));
         int produced = 0;
+        List<DomainEvents.TaskChange> materialized = new ArrayList<>();
         for (WxTaskScheduleEntity sched : due) {
             int cap = Math.max(1, materializeBatchCap);
             int made = 0;
@@ -340,11 +371,12 @@ public class TaskService {
                 if (made >= cap) {
                     break;
                 }
-                made += materializeForAccount(sched, account, cap - made, now);
+                made += materializeForAccount(sched, account, cap - made, now, materialized);
             }
             pushNextMaterializeAt(sched, now);
             produced += made;
         }
+        publishAll(materialized);
         if (produced > 0) {
             log.info("[Task] 物化 schedules={} produced={}", due.size(), produced);
         }
@@ -356,11 +388,13 @@ public class TaskService {
      * SYNC_MESSAGES 按活动窗口逐会话（§4.3）、FULL_SCAN 按「最久未全扫」轮转取 K 个（v1.1）、
      * 其余（SYNC_RELATIONS/BLOB_UPLOAD/PROBE）账号全域一条。
      */
-    private int materializeForAccount(WxTaskScheduleEntity sched, String account, int remaining, OffsetDateTime now) {
+    private int materializeForAccount(WxTaskScheduleEntity sched, String account, int remaining, OffsetDateTime now,
+                                      List<DomainEvents.TaskChange> materialized) {
         String type = sched.getTaskType();
         String target = sched.getTarget();
         if (!TARGET_ALL.equals(target)) {
-            return insertIgnore(type, account, target, sched.getPriority(), sched.getPayload(), sched.getId());
+            return insertIgnore(type, account, target, sched.getPriority(), sched.getPayload(), sched.getId(),
+                    materialized);
         }
         int made = 0;
         if (TT_SYNC_MESSAGES.equals(type)) {
@@ -375,7 +409,7 @@ public class TaskService {
                             .last("LIMIT " + remaining));
             for (WxConversationEntity convo : convos) {
                 made += insertIgnore(type, account, convo.getUsername(), sched.getPriority(),
-                        payloadWithChat(sched.getPayload(), convo.getUsername()), sched.getId());
+                        payloadWithChat(sched.getPayload(), convo.getUsername()), sched.getId(), materialized);
             }
             return made;
         }
@@ -383,11 +417,12 @@ public class TaskService {
             int take = Math.max(1, Math.min(fullScanBatch, remaining));
             for (String chat : taskMapper.selectChatsForFullScan(account, take)) {
                 made += insertIgnore(type, account, chat, sched.getPriority(),
-                        payloadWithChat(sched.getPayload(), chat), sched.getId());
+                        payloadWithChat(sched.getPayload(), chat), sched.getId(), materialized);
             }
             return made;
         }
-        return insertIgnore(type, account, TARGET_ALL, sched.getPriority(), sched.getPayload(), sched.getId());
+        return insertIgnore(type, account, TARGET_ALL, sched.getPriority(), sched.getPayload(), sched.getId(),
+                materialized);
     }
 
     /** 会话级 payload = 计划 payload（JSON 对象）并入 {@code {"chat": <username>}}；非法 JSON → 10102。 */
@@ -404,13 +439,20 @@ public class TaskService {
         return node.toString();
     }
 
-    /** 防堆积插入：撞活动态同键任务返回 0（§8）。 */
-    private int insertIgnore(String type, String account, String target, Integer priority, String payload, Long scheduleId) {
+    /** 防堆积插入：撞活动态同键任务返回 0（§8）；新建成功的记入 {@code materialized} 供事件流批量发布。 */
+    private int insertIgnore(String type, String account, String target, Integer priority, String payload,
+                             Long scheduleId, List<DomainEvents.TaskChange> materialized) {
         List<Long> ids = taskMapper.insertTaskIgnoreReturnId(type, account, target,
                 priority == null ? 0 : priority,
                 payload == null || payload.isBlank() ? "{}" : payload,
                 scheduleId);
-        return ids.isEmpty() ? 0 : 1;
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        for (Long id : ids) {
+            materialized.add(new DomainEvents.TaskChange(id, account, type, ST_PENDING, 0));
+        }
+        return 1;
     }
 
     /** 推进 next_materialize_at：interval→now+interval；daily_at→下一个时刻；仅手工→不动（§2.4）。 */
@@ -484,6 +526,7 @@ public class TaskService {
             throw new ApiException(ApiCode.STATE_CONFLICT,
                     "同 (account, task_type, target) 已有活动任务: " + account + "/" + taskType + "/" + t);
         }
+        publish(ids.get(0), account, taskType, ST_PENDING, 0);     // 新任务可认领：唤醒该账号的任务流
         return ids.get(0);
     }
 
@@ -501,6 +544,7 @@ public class TaskService {
         if (ST_DISPATCHED.equals(row.getStatus()) && row.getLeaseId() != null) {
             taskRunMapper.markRunLost(taskId, row.getLeaseId(), "cancelled by admin");
         }
+        publish(taskId, row.getAccount(), row.getTaskType(), ST_CANCELLED, row.getAttempts());
         log.info("[Task] 取消任务 id={} from={}", taskId, row.getStatus());
     }
 
@@ -512,6 +556,7 @@ public class TaskService {
             throw new ApiException(ApiCode.STATE_CONFLICT, "仅 DEAD 任务可重置: " + row.getStatus());
         }
         taskMapper.resetDeadRow(taskId);
+        publish(taskId, row.getAccount(), row.getTaskType(), ST_PENDING, 0);
         log.info("[Task] 重置死信任务 id={}", taskId);
     }
 
@@ -553,10 +598,20 @@ public class TaskService {
         return row.getId();
     }
 
-    /** 改计划（null=不改）；周期字段变更或从暂停恢复且从未排期 → next_materialize_at 重新起算 = now()。 */
+    /**
+     * 改计划（null=不改）；周期字段变更或从暂停恢复且从未排期 → next_materialize_at 重新起算 = now()。
+     *
+     * <p>空载荷（全部可更新字段皆 null）→ 10101：空体会把计划字段整体抹空 / 退化成无意义调用，统一挡掉。
+     * 这一步先于「计划是否存在」——与原 REST 入口「先解析路径 id（10102）、再拒空体（10101）、最后才查行」
+     * 的次序一致（评审定夺）。
+     */
     @Transactional
     public void updateSchedule(long id, Boolean enabled, Integer intervalSeconds, LocalTime dailyAt,
                                Integer priority, String payloadJson, Integer activityWindowDays) {
+        if (enabled == null && intervalSeconds == null && dailyAt == null && priority == null
+                && payloadJson == null && activityWindowDays == null) {
+            throw new ApiException(ApiCode.PARAM_MISSING, "至少提供一个可更新字段");
+        }
         WxTaskScheduleEntity row = scheduleMapper.selectById(id);
         if (row == null || (row.getIsDeleted() != null && row.getIsDeleted() != 0)) {
             throw new ApiException(ApiCode.NOT_FOUND, "计划不存在: " + id);
@@ -608,13 +663,70 @@ public class TaskService {
                 .last("LIMIT 200"));
     }
 
-    /** 计划详情（§6 GET /v1/task-schedules/{id}）：不存在/软删 → 10400。 */
+    /** 计划详情（§6）：不存在/软删 → 10400。 */
     public WxTaskScheduleEntity scheduleDetail(long id) {
         WxTaskScheduleEntity row = scheduleMapper.selectById(id);
         if (row == null || (row.getIsDeleted() != null && row.getIsDeleted() != 0)) {
             throw new ApiException(ApiCode.NOT_FOUND, "计划不存在: " + id);
         }
         return row;
+    }
+
+    // ------------------------------------------------------------ 管理查询（任务 / 执行历史）
+
+    /**
+     * 任务列表（Offset 分页，§6）：可按 status / account 过滤；id 降序（新的在前）。
+     * status 非法值 → 10102（防拼错静默空列表）。
+     */
+    public PageVO<TaskVO> listTasks(String status, String account, long page, long pageSize) {
+        PageVO.PageParams params = PageVO.clamp(page, pageSize);
+        boolean filterStatus = status != null && !status.isBlank();
+        if (filterStatus && !STATUS_FILTERS.contains(status)) {
+            throw new ApiException(ApiCode.PARAM_FORMAT_ERROR, "未知 status: " + status);
+        }
+        Page<WxTaskEntity> result = taskMapper.selectPage(Page.of(params.page(), params.pageSize()),
+                new LambdaQueryWrapper<WxTaskEntity>()
+                        .eq(filterStatus, WxTaskEntity::getStatus, status)
+                        .eq(account != null && !account.isBlank(), WxTaskEntity::getAccount, account)
+                        .orderByDesc(WxTaskEntity::getId));
+        return PageVO.map(result.getRecords(), result.getTotal(), params.page(), params.pageSize(), TaskVO::from);
+    }
+
+    /** 派发执行历史（§2.3 append-only 日志，Offset 分页）：可按 task_id / account 过滤，id 降序。 */
+    public PageVO<TaskRunVO> listRuns(Long taskId, String account, long page, long pageSize) {
+        PageVO.PageParams params = PageVO.clamp(page, pageSize);
+        Page<WxTaskRunEntity> result = taskRunMapper.selectPage(Page.of(params.page(), params.pageSize()),
+                new LambdaQueryWrapper<WxTaskRunEntity>()
+                        .eq(taskId != null, WxTaskRunEntity::getTaskId, taskId)
+                        .eq(account != null && !account.isBlank(), WxTaskRunEntity::getAccount, account)
+                        .orderByDesc(WxTaskRunEntity::getId));
+        return PageVO.map(result.getRecords(), result.getTotal(), params.page(), params.pageSize(), TaskRunVO::from);
+    }
+
+    // ------------------------------------------------------------ 事件流接线（可选依赖）
+
+    /** 单个任务状态变化 → {@code task.changed}（回 PENDING 时顺带唤醒该账号的任务流长轮询）。 */
+    private void publish(Long taskId, String account, String taskType, String status, Integer attempts) {
+        if (domainEvents != null && taskId != null) {
+            domainEvents.taskChanged(taskId, account, taskType, status, attempts);
+        }
+    }
+
+    /** 一批认领 / 回收 / 物化结果 → 逐条 {@code task.changed}（合并成一次落盘）。 */
+    private void publishAll(List<DomainEvents.TaskChange> changes) {
+        if (domainEvents != null && !changes.isEmpty()) {
+            domainEvents.tasksChanged(changes);
+        }
+    }
+
+    /** 一批认领结果（{@code claimTasks} 的 RETURNING 行）→ {@code task.changed(DISPATCHED)}。 */
+    private void publishAll(List<WxTaskEntity> claimed, String account, String status) {
+        if (domainEvents == null || claimed.isEmpty()) {
+            return;
+        }
+        publishAll(claimed.stream()
+                .map(t -> new DomainEvents.TaskChange(t.getId(), account, t.getTaskType(), status, t.getAttempts()))
+                .toList());
     }
 
     // ------------------------------------------------------------ 内部工具

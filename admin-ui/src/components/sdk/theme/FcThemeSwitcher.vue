@@ -94,6 +94,13 @@ function tt(key: string): string {
   return locale.value?.[key] ?? key
 }
 
+/** [本项目补丁] 品牌卡片的一句话描述：宿主给了 theme.brandDesc.<id> 就用它（跟随界面语言），否则用 brands.ts 里的原文。 */
+function brandDesc(b: { id: string; desc: string }): string {
+  const key = `theme.brandDesc.${b.id}`
+  const s = tt(key)
+  return s === key ? b.desc : s
+}
+
 // === 内部状态 ===
 // 优先用 inject 的 FcThemeProvider context (跟 Provider 同源, 切换会触发 Provider 的 watch -> applyToRoot + 持久化)
 // 没注入 context 时, 退到 props.brand/theme + emit (兼容独立使用模式)
@@ -133,7 +140,7 @@ function reset() {
   <!-- inline: 直接渲染 -->
   <div v-if="variant === 'inline'" class="fc-theme-switcher fc-theme-switcher--inline">
     <section class="fc-ts-section">
-      <h4 class="fc-ts-section__title">{{ tt('theme.section.theme') }}</h4>
+      <h2 class="fc-ts-section__title">{{ tt('theme.section.theme') }}</h2>
       <div class="fc-ts-swatch-row">
         <button
           v-for="th in THEMES"
@@ -153,7 +160,7 @@ function reset() {
     </section>
 
     <section class="fc-ts-section">
-      <h4 class="fc-ts-section__title">{{ tt('theme.section.brand') }}</h4>
+      <h2 class="fc-ts-section__title">{{ tt('theme.section.brand') }}</h2>
       <div class="fc-ts-brand-grid">
         <button
           v-for="b in BRANDS"
@@ -165,7 +172,7 @@ function reset() {
         >
           <span class="fc-ts-brand-card__swatch" :style="{ background: b.accent }"></span>
           <span class="fc-ts-brand-card__name">{{ b.label }}</span>
-          <span class="fc-ts-brand-card__desc">{{ b.desc }}</span>
+          <span class="fc-ts-brand-card__desc">{{ brandDesc(b) }}</span>
           <i v-if="innerBrand === b.id" class="ri-check-line fc-ts-brand-card__check" />
         </button>
       </div>
@@ -176,9 +183,12 @@ function reset() {
     </section>
   </div>
 
+  <!-- [本项目补丁] popover / drawer 两种形态都带标题（宿主没给就取 theme.title）：读屏软件据此报出「外观」，
+       而不是一个没有名称的弹层 -->
   <!-- popover: 弹出气泡 -->
   <FcPopover
     v-else-if="variant === 'popover'"
+    :title="title || tt('theme.title')"
     :width="320"
     placement="bottom-end"
     trigger="click"
@@ -189,9 +199,10 @@ function reset() {
         {{ triggerText || tt('theme.trigger') }}
       </FcButton>
     </template>
-    <div class="fc-theme-switcher fc-theme-switcher--popover">
+    <!-- 弹层挂在 body 下、不在页面的任何地标里: 自己是一个有名称的区域 (axe-core: region) -->
+    <div class="fc-theme-switcher fc-theme-switcher--popover" role="region" :aria-label="title || tt('theme.title')">
       <section class="fc-ts-section">
-        <h4 class="fc-ts-section__title">{{ tt('theme.section.theme') }}</h4>
+        <h2 class="fc-ts-section__title">{{ tt('theme.section.theme') }}</h2>
         <div class="fc-ts-swatch-row">
           <button
             v-for="th in THEMES"
@@ -210,7 +221,7 @@ function reset() {
         </div>
       </section>
       <section class="fc-ts-section">
-        <h4 class="fc-ts-section__title">{{ tt('theme.section.brand') }}</h4>
+        <h2 class="fc-ts-section__title">{{ tt('theme.section.brand') }}</h2>
         <div class="fc-ts-brand-grid">
           <button
             v-for="b in BRANDS"
@@ -222,7 +233,7 @@ function reset() {
           >
             <span class="fc-ts-brand-card__swatch" :style="{ background: b.accent }"></span>
             <span class="fc-ts-brand-card__name">{{ b.label }}</span>
-            <span class="fc-ts-brand-card__desc">{{ b.desc }}</span>
+            <span class="fc-ts-brand-card__desc">{{ brandDesc(b) }}</span>
             <i v-if="innerBrand === b.id" class="ri-check-line fc-ts-brand-card__check" />
           </button>
         </div>
@@ -246,7 +257,7 @@ function reset() {
     >
       <div class="fc-theme-switcher fc-theme-switcher--drawer">
         <section class="fc-ts-section">
-          <h4 class="fc-ts-section__title">{{ tt('theme.section.theme') }}</h4>
+          <h2 class="fc-ts-section__title">{{ tt('theme.section.theme') }}</h2>
           <div class="fc-ts-swatch-row">
             <button
               v-for="th in THEMES"
@@ -265,7 +276,7 @@ function reset() {
           </div>
         </section>
         <section class="fc-ts-section">
-          <h4 class="fc-ts-section__title">{{ tt('theme.section.brand') }}</h4>
+          <h2 class="fc-ts-section__title">{{ tt('theme.section.brand') }}</h2>
           <div class="fc-ts-brand-grid">
             <button
               v-for="b in BRANDS"
@@ -277,7 +288,7 @@ function reset() {
             >
               <span class="fc-ts-brand-card__swatch" :style="{ background: b.accent }"></span>
               <span class="fc-ts-brand-card__name">{{ b.label }}</span>
-              <span class="fc-ts-brand-card__desc">{{ b.desc }}</span>
+              <span class="fc-ts-brand-card__desc">{{ brandDesc(b) }}</span>
               <i v-if="innerBrand === b.id" class="ri-check-line fc-ts-brand-card__check" />
             </button>
           </div>

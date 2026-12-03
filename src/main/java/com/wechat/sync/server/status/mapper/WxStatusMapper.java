@@ -4,7 +4,7 @@ import com.wechat.sync.server.status.dto.SubscriptionDeliveryStatsRow;
 import org.apache.ibatis.annotations.Select;
 
 /**
- * GET /v1/status 计数 Mapper（T7，只读；包扫描见 WxSyncServerApplication 的 @MapperScan）。
+ * {@code status.get} 计数 Mapper（T7，只读；包扫描见 WxSyncServerApplication 的 @MapperScan）。
  *
  * <p>两个 COUNT 都走显式 SQL 而非 MP {@code selectCount}：谓词含 {@code LIKE 'fb:%'} 前缀匹配
  * （uk_wx_message_dedup_key 的 btree 可做前缀扫描）与布尔列判断，{@code @Select} 一眼可见口径。

@@ -3,7 +3,7 @@ package com.wechat.sync.server.heartbeat.dto;
 import jakarta.validation.constraints.Size;
 
 /**
- * POST /v1/reports/heartbeats 请求体（API_DESIGN §4.3）。
+ * {@code heartbeat.report} 的 data（API_DESIGN §4.3）。
  *
  * <p>字段命名驼峰，线上 JSON 为 snake_case（framework4j-web 全局命名策略，与 T3/T4 DTO 同）。
  * 校验只放 {@code @Size} 超长防御（命中走框架 10100，防 DB varchar 溢出）；account 缺失由

@@ -20,8 +20,13 @@ defineOptions({ name: 'FcTag' })
  *   <FcTag>{{ t('work.tag-trending') }}</FcTag>
  *   <FcTag color="danger" :closable="true" @close="onClose">违规</FcTag>
  *   <FcTag color="brand" solid>{{ t('common.featured') }}</FcTag>
+ *   <FcTag @click="pick(tag)">{{ tag.name }}</FcTag>            ← 绑了 @click 才是「可点」的标签
+ *
+ * 无障碍：只有可点（父组件绑了 @click）或可关闭的标签才是交互控件——写成 role="button" / 真按钮、能聚焦；
+ * 其余只是带颜色的一段文字，不设角色、不进 Tab 顺序。ARIA 里没有 tag 这个角色：原先一律 role="tag" tabindex="0"，
+ * 角色无效，表格里一列状态标签还成了一串多余的焦点停靠点（axe-core：aria-roles）。
  */
-import { computed } from 'vue'
+import { computed, getCurrentInstance } from 'vue'
 
 type TagColor = 'primary' | 'gray' | 'success' | 'warning' | 'danger' | 'brand'
 
@@ -38,6 +43,8 @@ interface Props {
   disabled?: boolean
   /** 是否选中 (业务多选时). */
   selected?: boolean
+  /** 关闭钮的可访问名称. 默认 'close'. */
+  closeLabel?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -47,12 +54,22 @@ const props = withDefaults(defineProps<Props>(), {
   closable: false,
   disabled: false,
   selected: false,
+  closeLabel: 'close',
 })
 
 const emit = defineEmits<{
   close: []
   click: []
 }>()
+
+/** 父组件有没有绑 @click. click 声明成了事件、不落在 $attrs 里, 所以看 vnode 的 props (渲染时不会变, 取一次就够). */
+const clickable = typeof getCurrentInstance()?.vnode.props?.onClick === 'function'
+/** 是不是交互控件: 可点或可关闭 (没被禁用). */
+const interactive = computed(() => !props.disabled && (clickable || props.closable))
+/** 根节点自己当按钮: 可点, 且里面没有关闭钮 (关闭钮是个真按钮, 按钮里不能再套按钮). */
+const rootIsButton = computed(() => !props.disabled && clickable && !props.closable)
+/** 既可点又可关闭: 文字部分是按钮, 关闭钮是另一个按钮, 两个各自独立. */
+const contentIsButton = computed(() => !props.disabled && clickable && props.closable)
 
 const classes = computed(() => [
   `color-${props.color}`,
@@ -61,7 +78,7 @@ const classes = computed(() => [
     'is-solid': props.solid,
     'is-disabled': props.disabled,
     'is-selected': props.selected,
-    'is-clickable': !props.disabled,
+    'is-clickable': interactive.value,
   },
 ])
 </script>
@@ -70,21 +87,28 @@ const classes = computed(() => [
   <span
     class="fc-tag"
     :class="classes"
-    role="tag"
-    :tabindex="disabled ? -1 : 0"
-    @click="!disabled && emit('click')"
-    @keydown.enter.prevent="!disabled && emit('click')"
+    :role="rootIsButton ? 'button' : undefined"
+    :tabindex="rootIsButton ? 0 : undefined"
+    @click="rootIsButton && emit('click')"
+    @keydown.enter.self.prevent="rootIsButton && emit('click')"
+    @keydown.space.self.prevent="rootIsButton && emit('click')"
   >
-    <span class="fc-tag__content">
+    <span
+      class="fc-tag__content"
+      :role="contentIsButton ? 'button' : undefined"
+      :tabindex="contentIsButton ? 0 : undefined"
+      @click="contentIsButton && emit('click')"
+      @keydown.enter.self.prevent.stop="contentIsButton && emit('click')"
+      @keydown.space.self.prevent.stop="contentIsButton && emit('click')"
+    >
       <slot />
     </span>
     <button
       v-if="closable"
       type="button"
       class="fc-tag__close"
-      :tabindex="disabled ? -1 : 0"
       :disabled="disabled"
-      :aria-label="'close'"
+      :aria-label="closeLabel"
       @click.stop="!disabled && emit('close')"
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
@@ -138,6 +162,9 @@ const classes = computed(() => [
     padding: 6px 14px;
     font-size: 13px;
   }
+
+  /* 当按钮用的标签：键盘聚焦时要有看得见的焦点标记 */
+  &[role='button']:focus-visible { outline: 2px solid var(--app-primary, #409eff); outline-offset: 2px; }
 
   /* interactive states */
   &.is-clickable {

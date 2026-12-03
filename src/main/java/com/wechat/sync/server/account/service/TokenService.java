@@ -16,9 +16,11 @@ import fun.commons.framework4j.api.ApiCode;
 import fun.commons.framework4j.web.ApiException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
@@ -123,7 +125,7 @@ public class TokenService {
     }
 
     /**
-     * refresh 型别令牌轮换（TASK_DISPATCH §6 {@code POST /v1/auth/refresh}）：
+     * refresh 型别令牌轮换（TASK_DISPATCH §6，{@code auth.refresh}）：
      * 旧 refresh 换新令牌对。框架语义：一次性轮转（旧 jti 标记 consumed，新 jti 写入 family）
      * + 重用检测（旧 refresh 被复用 → 撤销整族 + 毒丸）。
      *
@@ -217,15 +219,36 @@ public class TokenService {
         return keys.size();
     }
 
-    /** refresh family 撤销：family hash 的 claims.account 命中即整族撤销。 */
+    /**
+     * refresh family 撤销：family hash 里任一条记录的 claims.account 命中即整族撤销。
+     *
+     * <p>框架没有「按主体找 family」的索引（{@link RefreshTokenService} 只提供按 familyId 撤销），只能把
+     * 所有 family 读一遍按 account 过滤。<b>读必须一次 pipeline 完成</b>：原先逐族 {@code HGETALL}，
+     * 每个 family 一轮往返——签过的令牌对越多越慢（2026-12-03 开发库里 2,800 个 family 时，一次
+     * {@code token.issue} 要 1 秒多：管理台签发令牌能感觉到，WebSocket「轮换后续接会话」的用例也因为
+     * 新令牌还没回来、凭据复验就先到了而失败）。现在结果不变，只走一轮往返。
+     *
+     * <p>仍是 O(family 总数)：family 数以万计时再给 family 建按账号的索引（框架侧的改动）。
+     */
     private void revokeRefreshFamilies(String account) {
         Set<String> familyKeys = redis.keys(TokenKeyBuilder.refreshFamily(accessTokenGenerator.getAppName(), "*"));
-        if (familyKeys == null) {
+        if (familyKeys == null || familyKeys.isEmpty()) {
             return;
         }
-        for (String familyKey : familyKeys) {
+        List<String> keys = List.copyOf(familyKeys);
+        List<Object> families = redis.executePipelined((RedisCallback<Object>) connection -> {
+            for (String familyKey : keys) {
+                connection.hGetAll(familyKey.getBytes(StandardCharsets.UTF_8));
+            }
+            return null;
+        });
+        for (int i = 0; i < keys.size() && i < families.size(); i++) {
+            String familyKey = keys.get(i);
             String familyId = familyKey.substring(familyKey.lastIndexOf(':') + 1);
-            for (Object raw : redis.opsForHash().entries(familyKey).values()) {
+            if (!(families.get(i) instanceof Map<?, ?> entries)) {
+                continue;                                   // 读空了（并发下刚被撤销 / 过期）
+            }
+            for (Object raw : entries.values()) {
                 Object claims = readJson(raw).get("claims");
                 if (claims instanceof Map<?, ?> c && account.equals(c.get(CLAIM_ACCOUNT))) {
                     refreshTokenService.revokeFamily(familyId);

@@ -80,6 +80,19 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- 消息化接口的 WebSocket 绑定（MESSAGE_API_DESIGN §6.3）：/v1/ws，同一套消息体的帧化传输 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-websocket</artifactId>
+        </dependency>
+
+        <!-- 消息化接口的运行指标（MESSAGE_API_DESIGN §7.6）：Micrometer 计时器 / 计数器（按 type / stream 打标签），
+             经 /actuator/metrics 读取。只暴露 health 与 metrics 两项，且都要求管理员令牌（MessageMetricsConfig） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
         <!-- OpenAPI / Swagger UI -->
         <dependency>
             <groupId>org.springdoc</groupId>
