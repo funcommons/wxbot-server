@@ -25,7 +25,6 @@
         <framework4j.version>1.10.0</framework4j.version>
         <mybatis-plus.version>3.5.15</mybatis-plus.version>
         <druid.version>1.2.28</druid.version>
-        <springdoc.version>2.8.17</springdoc.version>
     </properties>
 
     <repositories>
@@ -93,12 +92,9 @@
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
 
-        <!-- OpenAPI / Swagger UI -->
-        <dependency>
-            <groupId>org.springdoc</groupId>
-            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-            <version>${springdoc.version}</version>
-        </dependency>
+        <!-- 没有 springdoc / Swagger UI：对外接口只有 push / pull / ws 三个入口与 blob 字节通道，
+             没有可以逐个端点列出来的 REST 映射（契约见 docs/MESSAGE_API_DESIGN.md）；
+             2026-12-03 拆除旧 REST 同步接口时一并下线 -->
 
         <!-- Lombok（T2 追加：实体/服务样板代码；framework4j 自带为 provided，不传递） -->
         <dependency>

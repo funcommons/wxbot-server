@@ -344,13 +344,15 @@ def step_live(api, db, a):
         return db.scalar('SELECT count(*) FROM wx_message_source_rel WHERE account = %s' % q(account))
 
     def batches(t_from):
-        """本轮期间该账号的批次：(批数, 消息条数, 新建消息行数, 合并数, 新增来源行数, 非 OK 批数)。"""
+        """本轮期间该账号的批次，按名字取：batches 批数 / msgs 消息条数 / inserted 新建消息行数 /
+        merged 补键合并数 / sources 新增来源行数 / bad 非 OK 的批数。"""
+        cols = ('batches', 'msgs', 'inserted', 'merged', 'sources', 'bad')
         rows = db.rows('SELECT count(*), coalesce(sum(n_messages),0), coalesce(sum(n_inserted),0), '
                        'coalesce(sum(n_merged),0), coalesce(sum(n_sources),0), '
                        'count(*) FILTER (WHERE status <> \'OK\') '
                        'FROM wx_ingest_batch_log WHERE account = %s AND started_at >= to_timestamp(%r)'
                        % (q(account), t_from))
-        return None if rows is None else [int(x) for x in rows[0]]
+        return None if rows is None else dict(zip(cols, (int(x) for x in rows[0])))
 
     def run_round():
         started = time.time()
@@ -404,13 +406,15 @@ def step_live(api, db, a):
         rows_after = count_rows()
         grown = int(rows_after) - int(rows_before)
         if sent == 0:
-            check(b[0] == 0 and grown == 0, '%s没有新消息可报（messages_sent=0）：服务端没有新批次、该账号行数不涨' % label)
+            check(b['batches'] == 0 and grown == 0,
+                  '%s没有新消息可报（messages_sent=0）：服务端没有新批次、该账号行数不涨' % label)
         else:
-            check(b[1] == sent, '%s服务端收到 %d 批共 %d 条消息 = helper 报告的 messages_sent' % (label, b[0], b[1]))
-            check(b[0] >= 1 and b[4] == 0, '%s%d 个批次状态全部 OK' % (label, b[0]))
-            check(grown == b[2] == b[4],
+            check(b['msgs'] == sent, '%s服务端收到 %d 批共 %d 条消息 = helper 报告的 messages_sent' % (
+                label, b['batches'], b['msgs']))
+            check(b['batches'] >= 1 and b['bad'] == 0, '%s%d 个批次状态全部 OK' % (label, b['batches']))
+            check(grown == b['inserted'] == b['sources'],
                   '%s该账号新增 %d 行 = 批次 n_inserted 之和 = 新增来源行之和（%d 条里命中已有行、不新增的 %d 条，'
-                  '其中补键合并 %d 条）' % (label, grown, sent, sent - b[2], b[3]))
+                  '其中补键合并 %d 条）' % (label, grown, sent, sent - b['inserted'], b['merged']))
         m = delta(m_before, counters(api))
         total, good = m['relation.report']
         check(total == int(rep.get('relations_sent') or 0) and total == good,

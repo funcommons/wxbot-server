@@ -14,7 +14,7 @@ Actuator（/actuator/health、/actuator/metrics）同样认它。
 
 注意：refresh 是一次性凭据，本脚本与 auto_reply_demo.py 共享同一对令牌文件，
 谁过期谁轮换，不会互相破坏；两进程同时过期并发轮换的理论窗口可忽略。
-（旧 REST 同步接口已于 2026-12-03 拆除，Swagger UI 里只剩 blob 字节通道，不再需要 Authorize。）
+（旧 REST 同步接口与 Swagger UI 已于 2026-12-03 一并下线。）
 """
 
 import argparse

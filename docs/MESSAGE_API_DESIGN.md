@@ -10,12 +10,12 @@
 
 | 项 | 值 |
 |---|---|
-| 文档状态 | 已实现（v1.1.0）。§11 的评审项按 §12.2 的口径落地，结论不同时按表中「要改哪里」调整 |
+| 文档状态 | 已实现（v1.1.1）。§11 的评审项按 §12.2 的口径落地，结论不同时按表中「要改哪里」调整 |
 | 创建日期 | 2026-11-25 |
 | 作者 | Claude Code（初稿） |
 | 规范依据 | mc-api-spec v1.7、mc-doc-api v1.0 |
-| 数据库变更 | 新增 1 张事件表（`src/main/resources/db/upgrade/v7__wx_event_log.sql`，幂等）；拆除旧端点不改表（`wx_account.last_sync_at` 列留在原处、不再被读） |
-| 影响模块 | 新增 `msg/` 包，管理台只走本接口。2026-12-03 起旧 REST 同步接口全部拆除：12 个 Controller、废弃头过滤器、`Idempotency-Key` 接线与只服务旧端点的限流档一并下线，各类型的适配器落在 `msg/handler/`，列表查询下沉到 Service。`Service` 另有两个钩子：事件发件箱、投递入队回传 |
+| 数据库变更 | 新增 1 张事件表（`src/main/resources/db/upgrade/v7__wx_event_log.sql`，幂等）；v8 删掉没人读的 `wx_account.last_sync_at`（`db/upgrade/v8__drop_wx_account_last_sync_at.sql`，幂等；可选——代码不引用这一列） |
+| 影响模块 | 新增 `msg/` 包，管理台只走本接口。2026-12-03 起旧 REST 同步接口全部拆除：12 个 Controller、废弃头过滤器、`Idempotency-Key` 接线与只服务旧端点的限流档一并下线，各类型的适配器落在 `msg/handler/`，列表查询下沉到 Service。`Service` 另有两个钩子：事件发件箱、投递入队回传。Swagger UI（springdoc）随旧端点下线 |
 
 **修订历史**
 
@@ -27,6 +27,7 @@
 | v1.0.2 | 2026-11-27 | 第二轮巡检后的修正（§12.1 #27–#30）：`contact.list` 加可选 `usernames`（批量精确匹配），管理台聊天页的显示名由「一个用户名一条请求」改成一批一条、被限流时定时重试；WebSocket 并发会话缺省上限 4 → 16，管理台页面被换下时主动让出会话；`--perf` 的 WebSocket 样本数收进限流额度内；管理台无障碍与对比度整改（§12.3） |
 | v1.0.3 | 2026-11-28 | 加法（§12.1 #31）：新增只读统计 `statistic.daily`——近 N 天每天的入库量，按调用方给的时区切天（REST 端点 `GET /v1/statistics/daily` 同步新增），作管理台概览页入库趋势图的数据源。验收时顺带修掉的老问题：管理台固定串兑换的 JWT 被同一个主体在别处新签的顶掉（10205）之后不会自愈，要重启才恢复；管理台各页表格里的时间统一显示成浏览器本地时间（原先直接截 UTC 字符串，与按本地时区切天的趋势图对不上）；概览页首屏取数失败时摆的是六个 0 和两张「暂无数据」的表（看着像「没有数据」），现在原地说明原因并可重试，只有入库趋势那一条取不到时不牵连其余；另用 axe-core 把管理台独立审计了一遍（30 个状态，修掉 292 个违例节点：不合法的 ARIA 角色、嵌套的按钮、第二个页眉地标等，§12.3） |
 | v1.1.0 | 2026-12-03 | **拆除旧 REST 同步接口**（§2.4、§8）。前提是 wxbot-helper 已迁到本接口并与服务端联调通过（`scripts/helper_sync_check.py`，§12.3）；仓库脚本全部改走 `/v1/push` / `/v1/pull`（多数共用客户端 `scripts/msg_api.py`，自检见 §12.3）。联调中发现并修掉一个缺口：`account.get` / `account.list` / `status.get` 的 `last_sync_at` 恒为空——`wx_account.last_sync_at` 从建表起没有写入方；现在取自游标镜像 `wx_sync_cursor`，含义是「最近一次有消息落库的时间」，只有心跳 / 关系上报不会推进它（活性看 `last_seen_at`）。随旧端点一起下线的还有 `Deprecation` / `Link` / `Sunset` 响应头与 `wx-sync.msg.legacy-sunset` 配置、框架的 `Idempotency-Key` 模块（本接口靠信封里的 `mid`）。契约测试从「新旧对拍」改成对基线文件逐字段比对（`MessageAdminContractTest`）：拆除前后 39 种回执形状里只有 `last_sync_at` 那几处由空变有值，81 行错误矩阵逐行不变。全量测试还暴露出一个与拆除无关的老问题，一并修掉：`token.issue` / `account.delete` 的 refresh family 清扫逐族往返，开发库里 2,800 个 family 时一次要 1 秒多（§12.1 #33） |
+| v1.1.1 | 2026-12-03 | 拆除后的收尾，不改契约：下线 Swagger UI（springdoc）；没匹配上入口的请求本来就有 `[资源不存在]` 日志可查，写进 README 并用用例钉住，不另写访问日志过滤器；v8 删掉没人读的 `wx_account.last_sync_at`（§12.1 #34–#36）；5 条历史 PENDING `SYNC_RELATIONS` 任务已取消——它们由 2 号内置计划生成，下次物化（每天一次）还会再出现，要根治得停用那条计划 |
 
 ---
 
@@ -1068,7 +1069,7 @@ WebSocket 上的规则：
 | 2. WebSocket | `GET /v1/ws`、`session.open`、会话生命周期；管理台改用统一客户端并合并仪表盘请求 | 无变更 | 两种传输下同一请求的回执 JSON 逐字节一致；管理台功能回归 |
 | 3. 事件流 | 事件表 + 事务性发件箱；`event` 流与 5 种事件里的 3 种；聊天页 / 任务页实时刷新；旧端点标记废弃 | 新增 1 张事件表 | 断连重连后不丢事件（游标内）；入库高峰下游标不跳漏 |
 | 4. 迁移评估 | helper 是否迁到 HTTP 推送 / 拉取；WEBHOOK 载荷是否升级为信封 | — | 单独评审 |
-| 5. 拆除旧端点（2026-12-03 追加） | 旧 REST 同步接口下线：12 个 Controller + 废弃头过滤器 + `Idempotency-Key` 接线 + 只服务旧端点的限流档；适配器落 `msg/handler/`，列表查询下沉到 Service；仓库脚本改走本接口 | 无变更（`wx_account.last_sync_at` 列留着不读） | wxbot-helper × 服务端联调（`scripts/helper_sync_check.py`）；回执形状 / 错误矩阵对拆除前的基线逐项相同；原路由逐条 404 |
+| 5. 拆除旧端点（2026-12-03 追加） | 旧 REST 同步接口下线：12 个 Controller + 废弃头过滤器 + `Idempotency-Key` 接线 + 只服务旧端点的限流档；适配器落 `msg/handler/`，列表查询下沉到 Service；仓库脚本改走本接口 | 库：v8 删 `wx_account.last_sync_at`（可选）；Swagger UI 下线（v1.1.1） | wxbot-helper × 服务端联调（`scripts/helper_sync_check.py`）；回执形状 / 错误矩阵对拆除前的基线逐项相同；原路由逐条 404；Swagger 端点 404；没匹配上的请求留下一行 `[资源不存在]` 日志 |
 
 **服务端骨架**（阶段 1）
 
@@ -1165,6 +1166,9 @@ msg/
 | 31 | — | 新增只读统计 `statistic.daily`（§5.3 #49；REST `GET /v1/statistics/daily` 同步新增）。切天的时区偏移按 `interval` 交给 PostgreSQL——文字形式的偏移在 PostgreSQL 里沿用 POSIX 的正负号约定（西为正），`AT TIME ZONE '+08:00'` 实际是 UTC−8 | 管理台概览页原先只有两个列表、没有任何趋势，要画「近 14 天入库量」得有一处取数。只读批次日志表（一批一行）；这张表只有 `(account, started_at)` 索引，不带账号的范围查询是顺序扫描——批次日志是小表，可以接受，行数涨到几十万以上再补 `started_at` 的索引。时区那个坑是零点后跑新旧对照测试时暴露的：当天新上报的批次没有落进「今天」那一格；对照测试与冒烟脚本里各加了一条与钟点无关的断言（东十二区的「今天」） |
 | 32 | — | `account.get` / `account.list` / `status.get` 的 `last_sync_at` 取自游标镜像 `wx_sync_cursor`（每个会话分片一行、每有一批消息落库就刷新），即「最近一次有消息落库的时间」 | 原先读 `wx_account.last_sync_at`，那一列从建表起就没有写入方，读出来永远是空——2026-12-03 与 wxbot-helper 联调时发现：账号一直在同步，`last_sync_at` 却恒为 null。没有另找写入点去补那一列：消息落库时顺手改账号行要多一次写，并发批次之间还会互相覆盖；游标镜像本来就在同一步里刷新。只靠心跳 / 关系上报不会推进它，活性看 `last_seen_at`。这是拆除旧端点前后唯一的行为变化 |
 | 33 | — | `token.issue` / `account.delete` 里的 refresh family 清扫改成一次 pipeline 读完 | 框架没有「按主体找 family」的索引，只能全量读一遍按 account 过滤；原先逐族 `HGETALL`，每个 family 一轮往返，签过的令牌对越多越慢——开发库里 2,800 个 family 时一次 `token.issue` 要 1 秒多（管理台签发令牌能感觉到；全量跑测试时 WebSocket「轮换后续接会话」的用例也因此失败）。与拆除无关的老问题，是那次全量跑暴露出来的。结果不变，只走一轮往返——同一个库上改后连签 10 次 `token.issue`，每次 57–81 毫秒；仍是 O(family 总数)，family 数以万计时再在框架侧建按账号的索引 |
+| 34 | — | 下线 springdoc / Swagger UI | 旧 REST 接口拆掉后 Swagger 里只剩 blob 字节通道，没有可以逐个端点列出来的映射；契约以本文档为准。依赖与 prod profile 的 `springdoc.*` 一起删，`/v3/api-docs`、`/swagger-ui/**` 现在是 404 |
+| 35 | — | 没匹配上入口的请求的可见性：用框架已有的日志，不另写访问日志过滤器 | 拆除后旧端点的调用方拿到 404，而框架的全局异常处理器本来就会给每个「资源不存在」记一条 WARN（`[资源不存在] <方法> <路径>`，带 trace id，不含查询串）——服务端不记的只是成功请求的访问日志。起初另写了一个过滤器（加来源 IP / UA、同键 5 分钟去重），上线一跑发现它只会让每个 404 多打一行，撤掉；README 写明去哪儿看，`MessageOpsIntegrationTest` 钉住这行日志（查询串不进日志）。全量访问日志仍然不做：helper 每 10 秒一次心跳、管理台一直在轮询，全记只会把日志刷满 |
+| 36 | — | v8 删掉 `wx_account.last_sync_at` | 这一列没有写入方、也没人读（#32），删之前核对过全表都是空值。可选升级：代码不引用，不执行也能跑；回滚就是加回一个可空列 |
 
 ### 12.2 评审项的实现口径
 
@@ -1185,8 +1189,8 @@ msg/
 |---|---|
 | 回执形状与错误码的基线（原「新旧等价」契约测试） | `MessageAdminContractTest`：40 个管理类类型全部经消息接口走通，三层断言——① 业务：写路径的结果读回来逐字段断言；② 39 种回执的 `data` 骨架（键集合、值类型、数组首元素的结构）与 `src/test/resources/msg/admin-reply-shapes.json` 逐项相同；③ 81 行错误矩阵（40 个类型全覆盖）的 `code` / `message` / `error[]` 与 `admin-error-matrix.json` 逐字相同。两份基线是拆除前在旧构建上录的（当时另有 `MessageAdminParityTest` 用同一套入参证明旧端点与消息接口逐项等价，该测试随旧端点删除）；拆除后重录一次：39 种形状里只有 5 个叶子变化（三处 `last_sync_at` 由空变有值；`account.get` 的 `hostname` / `last_seen_at` 是因为用例里多发了一次心跳），错误矩阵 81 行逐行不变。要改契约：先改代码与业务断言，再带 `-Dwx.contract.record=true` 重录并逐条核对 diff |
 
-| 旧 REST 端点拆除 | `MessageOpsIntegrationTest`：拆除前的 51 条路由逐条 404——带有效 admin 令牌、不带令牌、令牌无效、换个方法打，都是 404，不带 `Deprecation` / `Link` / `Sunset`，不回 10001；留下的入口（push / pull / ws / blob / 管理台）照常可达。原 Controller 的单测按用例搬到 `msg/handler/` 的 8 个处理器单测里（编排次序、路径参数并入 data 后的 10101 / 10102、无返回值的写操作回 `{}` 等）；`MessageAdminParityTest`、`IdempotencyKeyFormatTest` 随被测代码删除 |
-| 与 wxbot-helper 联调 | `scripts/helper_sync_check.py`：真实 helper（`wxbot-helper.exe`，2026-12-01 构建）× 本服务端，PASS=72 / FAIL=0 / SKIP=0（最终 jar）——A 实账上报链路 27 项、B 任务链路 14 项、C 协议级 31 项。拆除前的门禁跑是 PASS=65 / FAIL=1，唯一不过的一条是 `account.last_sync_at` 恒为空（§12.1 #32）；修掉之后在最终 jar 上重跑即这一行。不做的：不经真实 helper 发 SEND_MESSAGE（它会真的在微信里输入发送）、不经 helper 上传 blob、`task.renew` 的真实触发没有覆盖（helper 没有走到续租那条路径），协议级另有覆盖 |
+| 旧 REST 端点拆除 | `MessageOpsIntegrationTest`：拆除前的 51 条路由逐条 404——带有效 admin 令牌、不带令牌、令牌无效、换个方法打，都是 404，不带 `Deprecation` / `Link` / `Sunset`，不回 10001；留下的入口（push / pull / ws / blob / 管理台）照常可达。原 Controller 的单测按用例搬到 `msg/handler/` 的 8 个处理器单测里（编排次序、路径参数并入 data 后的 10101 / 10102、无返回值的写操作回 `{}` 等）；`MessageAdminParityTest`、`IdempotencyKeyFormatTest` 随被测代码删除；Swagger 端点同样 404；没匹配上的请求有一行 `[资源不存在]` 日志（`OutputCaptureExtension` 抓控制台输出） |
+| 与 wxbot-helper 联调 | `scripts/helper_sync_check.py`：真实 helper（`wxbot-helper.exe`，2026-12-01 构建）× 本服务端，PASS=70 / FAIL=0 / SKIP=0（最终 jar，v1.1.1）——A 实账上报链路 25 项、B 任务链路 14 项、C 协议级 31 项（令牌闲置过期的那一轮另走 2 项自愈检查，当天 18:13 在拆除后的构建上是 PASS=72）。23:02 那一轮真实账号来了新消息：「有消息落库后 `last_sync_at` 跟着刷新」「新增行数 = `n_inserted`」第一次真跑到并通过，同时暴露出验收脚本里的一个下标错误（下午给批次统计加列时漏改了一条断言），已改成按名字取。拆除前的门禁跑是 PASS=65 / FAIL=1，唯一不过的一条是 `account.last_sync_at` 恒为空（§12.1 #32）；修掉之后在最终 jar 上重跑即这一行。不做的：不经真实 helper 发 SEND_MESSAGE（它会真的在微信里输入发送）、不经 helper 上传 blob、`task.renew` 的真实触发没有覆盖（helper 没有走到续租那条路径），协议级另有覆盖 |
 | 仓库脚本迁移 | 打旧端点的五个脚本（`admin_token.py` / `auto_reply_demo.py` / `t10_acceptance.py` / `t10_webhook_proof.py` / `t10_deploy_accept.sh`）改走消息化接口。`scripts/script_smoke.py` 对着本机服务端把每个脚本、每条分支跑一遍：45 项全过。第一次跑就抓出两处迁移错误——`rotate_tokens` 多一个没人传的形参，两个脚本的轮换路径一调用就崩；`t10_acceptance.py` 的 `call()` 只在外层 code=0 时才取逐条回执，单条失败时拿到的是 10700 而不是它自己的码。不在自检里的：`t10_acceptance.py` 的 WEBHOOK 两步（要公网回声端点）、`t10_webhook_proof.py` 整脚本（要代理 + recorder）、动态 admin 令牌的轮换成功路径（桩传输） |
 | 两种传输下同一请求的回执一致 | `MessageWebSocketIntegrationTest`（12 项，真实 Tomcat + JDK WebSocket 客户端）：同一请求分别走 HTTP 与 WebSocket，回执 JSON 相同；会话上限与续接、凭据吊销、二进制 blob 通道、协议错误、帧洪泛、服务端心跳 |
 | 事件流 | `MessageEventStreamIntegrationTest`（8 项）：事务性发件箱、因果次序、首拉从末尾起、分页与过滤的游标语义、长轮询唤醒与超时、保留期清理与游标过期 |
@@ -1197,7 +1201,7 @@ msg/
 | 管理台外观 | `responsive-check`（158 项，真实浏览器）：390 / 768 / 1024 / 1440 四个视口加手机横屏 844×390，各巡 8 个页面不横向溢出、顶栏两簇不互挤；触控设备上每个可点控件的热区都 ≥ 44×44（整页、侧栏抽屉、每个弹窗 / 抽屉、外观弹层）；手机 / 平板上每个弹窗 / 抽屉不宽于视口；手机侧栏抽屉、聊天单栏（进聊天区落在最新一条、返回列表再进接着读）；中英切换即时生效并记住，英文界面在手机与桌面各巡一遍，Element Plus 自带文案跟着走。`layout-check`（37 项：聊天页定高布局、消息流与接口对账；间距令牌、分区卡片与弹窗的内边距、页面骨架的间距，入库趋势图的柱宽（封顶 24px）、画图区连日期轴都在卡片里不出内滚动、日期轴跟着卡片宽度收放（桌面 14 个日期全标、手机只标 3 个）、卡片头部的排法；桌面与手机各量一遍计算值），以及表格里数字列的靠右对齐与等宽数字（任务页的「尝试」、消息页会话列表的「消息数」）。`component-check`（37 项静态巡检：模板里用到的 `Fc*` 组件都已导入，写死的 i18n 键中英两种语言都在、键集合一致、英文包没有漏翻、插值占位符一致）。第二轮巡检修掉的版式问题：Fc SDK 的组件按 `--space-*` 间距令牌取值、`FcSection` 的内边距由宿主给，这两样本项目原先都缺——令牌不存在时 `var()` 整条声明失效，所有分区卡片、弹窗 / 抽屉的头体脚都是 0 内边距（标题贴着卡片边角、表格顶着边框、分页条最右边的字被切掉）；补在 `admin-ui/src/styles/spacing.scss`。概览页的统计卡不再套在另一张卡片里、手机竖屏排两列；订阅列表的「消费者」列显示名字而不是截断的 ID |
 | 管理台无障碍 | `admin-ui/scripts/a11y-check.mjs`：126 项（真实浏览器；没装 axe-core 时 124 项，最后 2 项打 SKIP）——① 登录页 + 8 个页面在 5 种配置下（桌面亮 / 暗、桌面英文、手机中 / 英）每个可点控件、输入框、单选组都有可访问名称（不靠占位符、不是符号、不是没绑定的字面量），手形光标的东西键盘都够得着，文字对比度过 WCAG AA，`<html lang>` 与标签页标题对得上；② 外观弹层的 8 个品牌 × 明 / 暗共 16 种组合各查 4 个代表页面：mchuan / google / acme / microsoft / vonnex 五个品牌 0 处不达标，ldx2 / apple / manyun 三个品牌主色偏亮、品牌预设自带的「主色上的白字」不到 4.5:1，巡检里单列不计入；③ 15 个弹窗 / 抽屉打开时同样查一遍并要求浮层有名称；④ 桌面与手机各做一轮 Tab 走查（第一站是「跳到正文」，每个落点都有看得见的焦点标记）；⑤ 纯键盘走通聊天页（会话列表 ↑ / ↓、气泡 ↑ / ↓、← / → 到头像、回车 / Esc 与焦点归位）、分段控件方向键，以及概览入库趋势图（焦点落到图上即选中今天并看得见焦点标记；← 走到前一天，高亮、明细与读屏播报都跟着换；Home / End 跳两头；分段控件 → 切到表格视图，14 行、第一行是今天）；⑥ 纯键盘新建一个消费者并经接口删除。对比度是逐处量的（半透明底色逐层叠加），不是抽样：默认品牌 8 个页面共 724 处文字，修正前浅色下 47 种不到 AA、深色下 13 种。为此修掉的老问题：EP 主色因选择器特异度一直停在 `#409eff`（文字钮、侧栏当前项不跟品牌走）；`FcButton` 的 `color="danger"` 不生效（删除 / 作废 / 取消按钮跟普通文字钮一个颜色）；`FcSegmented` 的单选组不认方向键；分页「跳页」输入框没有焦点标记；消息页只能靠点整行打开会话；英文界面里品牌描述是中文。⑦ axe-core 4.14.1 独立审计（业界通用的自动规则集：WCAG 2.0–2.2 的 A / AA + best-practice）：登录页 + 8 个页面 × 明 / 暗 + 8 个手机页 + 5 个浮层共 30 个状态，违例节点 0 个；第一次跑是 292 个 / 9 条规则，都是前面那套自写巡检的盲区，已逐条修掉——`FcTag` 的 `role="tag"` 不是合法的 ARIA 角色（critical，254 个节点），而且每个标签都带 `tabindex="0"`，表格里一列状态标签成了一串多余的焦点停靠点；手机上 `FcPopover` 的触发器在真按钮外面又套了一层 `role="button"`（serious，嵌套的交互控件）；`FcInput` / `FcSelect` 的 `aria-label` 同时落在外层没有角色的 `div` 上（读屏软件不认）；Element Plus 把弹窗 / 抽屉的标题栏写成 `<header>`，弹窗一开文档里就有了两个「页眉」地标；登录页没有 `main` / `h1`，聊天页没有 `h1`、两个 `<aside>` 没有名称；外观弹层的小节标题从 h1 跳到 h4、内容不在任何地标里。axe 判成「需人工复核」的只剩四类且都复核过：对比度（axe 算不了 `color-mix` 与叠起来的半透明底色，由 ①–③ 逐处量）、表格表头与数据格的关联（EP 表格的结构）、头像按钮的可见文字、手机上横向滚动的表格区域。axe-core 不进项目依赖（前端技术栈之外的库要走审核）：`AXE_PATH` 指到 `axe.min.js` 或 `node_modules` 里有 axe-core 时才跑这 2 项 |
 | 性能预算（§6.1） | `node scripts/msg_smoke.mjs --perf`（本机回环、长连接、预热后；每个样本断言回执 `code=0`）：HTTP 单条 P50 7.4–8.1 / P99 10.5–13.7 ms（200 个样本），WebSocket 单条 P50 3.6–4.2 / P99 5.6–9.0 ms（100 个样本——额度每分钟 120 次，只能量这么多，§12.1 #29），100 条批次 P50 146–151 / P99 189–290 ms（30 个样本）；推送 / 拉取 / WebSocket 这条路径的代码前后没动过，一共量了五轮，这里是五轮的区间——最终 jar 上那一轮是 HTTP 7.4 / 11.9、WebSocket 3.6 / 6.2、100 条一批 146.3 / 206.5 ms（P50 / P99），对照预算 P99 ≤ 100 ms 与 ≤ 1 s。样本量这么少，P99 其实就是最慢的那一个，只当量级看；本机参考值，不是容量结论 |
-| 全量测试 | 56 个测试类 720 条，0 失败 / 0 错误 / 0 跳过（其中 `msg` 包 255 条）；`chat.list` 会话行与消息聚合的合并规则（§12.1 #26）在 `QueryChatsSummaryIntegrationTest` 里对真库验证。管理台探针在拆除后的最终 jar 上原样重跑，各项条数不变（smoke 20 / smoke-events 25 / smoke-perf 26 / component 37 / msg-check 51 / ui-check 85 / a11y 126 / responsive 158 / layout 37 / reconnect 12 / msg-limit 55，见 README） |
+| 全量测试 | 56 个测试类 722 条，0 失败 / 0 错误 / 0 跳过（其中 `msg` 包 257 条）；`chat.list` 会话行与消息聚合的合并规则（§12.1 #26）在 `QueryChatsSummaryIntegrationTest` 里对真库验证。管理台探针在拆除后的最终 jar 上原样重跑，各项条数不变（smoke 20 / smoke-events 25 / smoke-perf 26 / component 37 / msg-check 51 / ui-check 85 / a11y 126 / responsive 158 / layout 37 / reconnect 12 / msg-limit 55，见 README） |
 
 ---
 

@@ -162,7 +162,8 @@ curl -s $H -H "Authorization: Bearer $ADMIN_TOKEN" $PUSH -d '{
 回执 `reply_to / code / message / error / trace_id`）。**旧 REST 同步接口已于 2026-12-03 拆除**——
 前提是 wxbot-helper 迁到本接口并与服务端联调通过（见下文「与 wxbot-helper 的同步验收」）；50 个端点连同
 `Deprecation` / `Link` / `Sunset` 响应头一起下线，原路由一律 404。各类型的回执形状与错误码拆除前后逐项相同
-（`MessageAdminContractTest` 对着拆除前录下的基线比对）。
+（`MessageAdminContractTest` 对着拆除前录下的基线比对）。Swagger UI（springdoc）一并下线：对外只有下面三个
+入口与 blob 字节通道，没有可以逐个端点列出来的 REST 映射，契约以设计文档为准。
 
 | 入口 | 用途 |
 |---|---|
@@ -210,14 +211,19 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" \
 - **限流**：按消息类型 / 流逐条裁决（见 §5）。WebSocket 上按主体计数：管理台的固定令牌是一个主体，所有管理员的
   全部标签页合起来共用每类每分钟的额度，也共用并发会话名额（缺省 16 条，`wx-sync.msg.ws.max-sessions-per-subject`；
   超出的标签页退回 HTTP，功能照常、只是没有实时刷新）。
+- **访问日志**：服务端不记成功请求的访问日志，但请求没匹配上入口（404）时框架会记一行 WARN
+  `[资源不存在] <方法> <路径>`（带 trace id，不含查询串；路径不带开头的斜杠，如 `[资源不存在] GET v1/accounts`）。
+  拆掉旧接口之后还有没有程序在打旧地址，就从这行看：搜 `[资源不存在]`，出现 `v1/accounts`、`v1/reports/…`
+  这样的旧路径，说明还有调用方没迁。这行只有路径没有来源 IP，要查是谁打的得看前面的反向代理访问日志。
 - **升级**：事件流新增一张表。已有库先执行一次（幂等）
   `psql -U postgres -d wechat -f src/main/resources/db/upgrade/v7__wx_event_log.sql`，再启动新版本。
-  拆除旧端点不改表（`wx_account.last_sync_at` 列留在原处、不再被读）。
+  v8 删掉没人读的 `wx_account.last_sync_at`（`db/upgrade/v8__drop_wx_account_last_sync_at.sql`，幂等）：
+  可选——代码不引用这一列，不执行也能跑。
 
 ### 与 wxbot-helper 的同步验收（`scripts/helper_sync_check.py`）
 
 真实 helper 二进制 × 本服务端，只用标准库，服务端要已启动（缺省 `http://127.0.0.1:8080`，管理台令牌取
-`WXUW_ADMIN_UI_TOKEN`）。2026-12-03 在最终 jar 上：**PASS=72 FAIL=0 SKIP=0**。
+`WXUW_ADMIN_UI_TOKEN`）。2026-12-03 在最终 jar 上：**PASS=70 FAIL=0 SKIP=0**（A 25 / B 14 / C 31）。有两段断言不是每次都走到：令牌闲置满 30 分钟的那一轮会多走 2 项「过期自愈」，真实账号那一轮有新消息时会多验「`last_sync_at` 跟着刷新」「新增行数 = `n_inserted`」。
 
 ```bash
 python scripts/helper_sync_check.py                 # A + B + C 全跑
@@ -225,7 +231,7 @@ python scripts/helper_sync_check.py --skip-live     # 跳过 A：不动本机 he
 python scripts/helper_sync_check.py --helper C:/codes/fun.commons/wxbot-helper/dist/wxbot-helper.exe --base http://127.0.0.1:8080
 ```
 
-- **A 实账上报链路**（27 项）：用本机 GUI helper 自己的配置（`%LOCALAPPDATA%\wxbot-helper\sync.json`）跑
+- **A 实账上报链路**（25 项；令牌闲置过期的那一轮 27 项）：用本机 GUI helper 自己的配置（`%LOCALAPPDATA%\wxbot-helper\sync.json`）跑
   `-sync -once -task-mode off`（只读微信库、不认领任务），核对回执与批次计数、新增行数 = `n_inserted`、
   游标镜像（helper 的 `sync_state.db` ↔ `wx_sync_cursor`）、重试队列为空、各类型无失败、原样重跑幂等；
   `last_seen_at` 每轮刷新，`last_sync_at` 有消息落库才推进（只发心跳 / 关系的那一轮不动），并且
@@ -237,9 +243,8 @@ python scripts/helper_sync_check.py --helper C:/codes/fun.commons/wxbot-helper/d
 - **C 协议级**（31 项）：派发信封、类型过滤、续租、租约失效 10603、可重试失败回 PENDING、不可重试入死信、
   SEND_MESSAGE 的载荷校验、`auth.refresh` 轮换与重用检测。
 - **没有覆盖的**：不经真实 helper 发 SEND_MESSAGE（它会真的在微信里输入发送）；不经 helper 上传 blob；
-  `task.renew` 的真实触发（helper 只在 SEND_MESSAGE 提交前才续租，实际跑不到，C 段按协议验证）。真实账号
-  那一轮恰好没有新消息时，「`last_sync_at` 跟着刷新」「新增行数 = `n_inserted`」两条断言走不到——它们只在
-  有消息落库的那一轮执行。测试行用完即删（按前缀）。
+  `task.renew` 的真实触发（helper 只在 SEND_MESSAGE 提交前才续租，实际跑不到，C 段按协议验证）。
+  测试行用完即删（按前缀）。
 
 冒烟（只用 Node 标准库，缺省只读不落数据；`--with-events` 另验事件流把挂起的拉取唤醒）：
 
@@ -255,9 +260,9 @@ node scripts/msg_smoke.mjs http://127.0.0.1:8080 --perf          # 本机延迟�
 （WEBHOOK 两步要公网回声端点，不在自检里），`t10_webhook_proof.py` 只验它用到的那几种调用，
 「access 失效 → refresh 轮换成功」用桩传输（动态 admin 令牌对拿不到一次性的）。
 
-测试锚点：`src/test/java/…/msg/` 共 255 条——40 个管理类类型对着基线文件逐字段比对（回执形状 + 错误矩阵，
+测试锚点：`src/test/java/…/msg/` 共 257 条——40 个管理类类型对着基线文件逐字段比对（回执形状 + 错误矩阵，
 `MessageAdminContractTest`）、推送 / 拉取 / WebSocket / 事件流集成测试、运行指标、拆除前的 51 条路由逐条 404；
-全量套件 56 个类 720 条。管理台侧另有
+全量套件 56 个类 722 条。管理台侧另有
 `admin-ui/scripts/msg-check.mjs`（51 项端到端断言；加 `--with-limit` 再验真被限流后的恢复，55 项、约多 70 秒）与
 `ui-check.mjs`（85 项：每个写流程从界面上走一遍，见下文）。
 冒烟脚本的 `--with-events` 与管理台探针会在库里留下带专用前缀的测试数据（`msge2e_` / `msgsmoke` / `ui-code-`），
