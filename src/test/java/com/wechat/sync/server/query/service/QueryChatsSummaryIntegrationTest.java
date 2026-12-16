@@ -88,11 +88,12 @@ class QueryChatsSummaryIntegrationTest {
         // notime：只有无时间行（测试夹具形态）
         insert("f:notime", CHAT_NOTIME, "wxid_qa", "1", "zz", null);
 
-        PageVO<QueryVOs.ChatVO> all = queryService.chats(null, null, 1, 200);
+        PageVO<QueryVOs.ChatVO> all = queryService.chats(null, null, P, 1, 200);
         List<QueryVOs.ChatVO> rows = all.list();
         Map<String, QueryVOs.ChatVO> byChat = byChat(rows);
 
         assertThat(byChat).containsKeys(CHAT_ROOM, CHAT_TIE, CHAT_LONG, CHAT_MINE, CHAT_NOTIME);
+        assertThat(byChat.get(CHAT_ROOM).account()).as("无来源关系的旧数据仍显示，但不猜发送账号").isNull();
         QueryVOs.ChatVO room = byChat.get(CHAT_ROOM);
         assertThat(room.isGroup()).isTrue();
         assertThat(room.messageCount()).isEqualTo(2L);
@@ -101,7 +102,11 @@ class QueryChatsSummaryIntegrationTest {
         assertThat(room.lastBody()).isEqualTo(card);
         assertThat(byChat.get(CHAT_TIE).lastBody()).isEqualTo("second");
         assertThat(byChat.get(CHAT_LONG).lastBody()).isEqualTo("x".repeat(200));
-        assertThat(byChat.get(CHAT_MINE).lastBody()).isEqualTo("theirs");
+        assertThat(rows).filteredOn(c -> c.username().equals(CHAT_MINE)).hasSize(2);
+        assertThat(rows).filteredOn(c -> c.username().equals(CHAT_MINE) && ACC.equals(c.account()))
+                .singleElement().satisfies(c -> assertThat(c.lastBody()).isEqualTo("mine"));
+        assertThat(rows).filteredOn(c -> c.username().equals(CHAT_MINE) && ACC_OTHER.equals(c.account()))
+                .singleElement().satisfies(c -> assertThat(c.lastBody()).isEqualTo("theirs"));
 
         // 无时间行不算最新一条：仅有无时间行的会话没有摘要
         QueryVOs.ChatVO noTime = byChat.get(CHAT_NOTIME);
@@ -129,7 +134,7 @@ class QueryChatsSummaryIntegrationTest {
         // 查无消息的会话仍出一行（摘要列皆 null）
         String noSuchChat = P + "nosuch@chatroom";
         List<WxMessageQueryMapper.ChatLastRow> none =
-                messageQueryMapper.lastMessagesByChats(List.of(noSuchChat), null);
+                messageQueryMapper.lastMessagesByChats(List.of(new WxMessageQueryMapper.ChatScope(null, noSuchChat)));
         assertThat(none).hasSize(1);
         assertThat(none.get(0).getChatUsername()).isEqualTo(noSuchChat);
         assertThat(none.get(0).getBody()).isNull();
@@ -143,7 +148,7 @@ class QueryChatsSummaryIntegrationTest {
      *   <li>有会话行的出行本身（id / 账号保留）；最近时间取「会话行上报的」与「消息里实际最新的」较晚者；</li>
      *   <li>没有会话行的由消息合成一行（没有 id）；</li>
      *   <li>按账号过滤时「有没有会话行」按该账号算——别的账号有会话行不算它有；
-     *       「全部账号」时同一会话只出一次。</li>
+     *       「全部账号」时每个「账号 + 会话」只出一次；另一个账号有同名行不会吞掉消息合成行。</li>
      * </ul>
      */
     @Test
@@ -198,30 +203,33 @@ class QueryChatsSummaryIntegrationTest {
         assertThat(past.list()).isEmpty();
         assertThat(past.total()).as("翻过末页：页内无行，总数照实").isEqualTo(5);
 
-        // ---- 全部账号：每个会话只出一次；partial 出的是 ACC_OTHER 的会话行；合成行不带账号
-        List<QueryVOs.ChatVO> all = queryService.chats(null, null, 1, 200).list().stream()
+        // ---- 全部账号：每个「账号 + 会话」只出一次；partial 的 ACC_OTHER 会话行与 ACC 消息合成行都保留
+        List<QueryVOs.ChatVO> all = queryService.chats(null, null, P, 1, 200).list().stream()
                 .filter(c -> c.username().startsWith(P)).toList();
         assertThat(all).extracting(QueryVOs.ChatVO::username).containsExactlyInAnyOrder(
-                CHAT_AHEAD, CHAT_CONV_ONLY, CHAT_STALE, CHAT_MINE, CHAT_PARTIAL);
-        assertThat(all).filteredOn(c -> c.username().equals(CHAT_PARTIAL))
+                CHAT_AHEAD, CHAT_CONV_ONLY, CHAT_STALE, CHAT_MINE, CHAT_PARTIAL, CHAT_PARTIAL);
+        assertThat(all).filteredOn(c -> c.username().equals(CHAT_PARTIAL) && ACC_OTHER.equals(c.account()))
+                .singleElement()
+                .satisfies(c -> assertThat(c.id()).isEqualTo(otherId));
+        assertThat(all).filteredOn(c -> c.username().equals(CHAT_PARTIAL) && ACC.equals(c.account()))
                 .singleElement()
                 .satisfies(c -> {
-                    assertThat(c.id()).isEqualTo(otherId);
-                    assertThat(c.account()).isEqualTo(ACC_OTHER);
+                    assertThat(c.id()).isNull();
+                    assertThat(c.lastBody()).isEqualTo("partial");
                 });
         assertThat(all).filteredOn(c -> c.username().equals(CHAT_MINE))
                 .singleElement()
                 .satisfies(c -> {
                     assertThat(c.id()).isNull();
-                    // 「全部账号」时合成行自己不带账号：最新一条消息只来自 ACC → ACC 就是它的归属账号
                     assertThat(c.account()).isEqualTo(ACC);
                 });
 
         // ---- 类型过滤对两种来源都生效
-        assertThat(names(queryService.chats(null, Boolean.TRUE, 1, 200)))
-                .contains(CHAT_AHEAD, CHAT_CONV_ONLY, CHAT_STALE, CHAT_PARTIAL)
+        List<String> allGroups = names(queryService.chats(null, Boolean.TRUE, P, 1, 200));
+        assertThat(allGroups).contains(CHAT_AHEAD, CHAT_CONV_ONLY, CHAT_STALE, CHAT_PARTIAL)
                 .doesNotContain(CHAT_MINE);
-        assertThat(names(queryService.chats(null, Boolean.FALSE, 1, 200))).containsExactly(CHAT_MINE);
+        assertThat(allGroups).filteredOn(CHAT_PARTIAL::equals).hasSize(2);
+        assertThat(names(queryService.chats(null, Boolean.FALSE, P, 1, 200))).containsExactly(CHAT_MINE);
     }
 
     /** 两个时刻相差不到 1 分钟即视为相等（库里的时间精度是微秒，夹具与断言各取了一次「现在」）。 */

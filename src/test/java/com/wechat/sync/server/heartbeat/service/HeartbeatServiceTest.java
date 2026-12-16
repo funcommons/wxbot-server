@@ -16,11 +16,14 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 /**
@@ -84,6 +87,38 @@ class HeartbeatServiceTest {
         assertThat(update.getValue().getSqlSet())
                 .contains("last_seen_at=")
                 .doesNotContain("hostname=", "client_version=");
+    }
+
+    @Test
+    void optionalRuntimeFieldsArePersistedAndCanonicalized() {
+        given(accountMapper.update(isNull(), any())).willReturn(1);
+        HeartbeatRequest request = new HeartbeatRequest(ACCOUNT, "host-a", "3.9.10", "4.0.6", 4096L,
+                Boolean.TRUE, Boolean.FALSE, " HYBRID ", List.of("probe", "send_message", "probe"), 120);
+
+        service.heartbeat(ACCOUNT, request);
+
+        verify(accountMapper).update(isNull(), update.capture());
+        LambdaUpdateWrapper<WxAccountEntity> wrapper = update.getValue();
+        assertThat(wrapper.getSqlSet()).contains("db_ok=", "wechat_version=", "db_size_bytes=",
+                "task_mode=", "task_types=", "heartbeat_interval_seconds=");
+        wrapper.getSqlSegment();
+        assertThat(wrapper.getParamNameValuePairs()).containsValue(false)
+                .containsValue("hybrid").containsValue("PROBE,SEND_MESSAGE").containsValue(120);
+    }
+
+    @Test
+    void invalidOptionalRuntimeFieldsAreRejectedBeforeWriting() {
+        HeartbeatRequest badMode = new HeartbeatRequest(ACCOUNT, null, null, null, null,
+                null, null, "sidecar", null, null);
+        HeartbeatRequest badType = new HeartbeatRequest(ACCOUNT, null, null, null, null,
+                null, null, "on", List.of("DELETE_EVERYTHING"), null);
+        HeartbeatRequest badSize = new HeartbeatRequest(ACCOUNT, null, null, null, -1L,
+                null, null, null, null, null);
+        for (HeartbeatRequest request : List.of(badMode, badType, badSize)) {
+            assertThatThrownBy(() -> service.heartbeat(ACCOUNT, request))
+                    .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getCode()).isEqualTo(10102));
+        }
+        verify(accountMapper, never()).update(any(), any());
     }
 
     @Test

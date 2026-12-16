@@ -43,6 +43,11 @@ interface Props {
   drawerClass?: string
   /** 顶层 body class */
   bodyClass?: string
+  /**
+   * 正文要不要留内边距. 缺省跟 withHeader 走: 有标题栏的抽屉留（和标题对齐），没有标题栏的（底部弹层 / 侧栏面板）不留、由内容自己铺满.
+   * [本项目补丁] 原先一律 padding: 0，页面上带标题的抽屉正文贴着左右边缘；EP 自己的默认值是 20px.
+   */
+  padded?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -57,6 +62,7 @@ const props = withDefaults(defineProps<Props>(), {
   closeOnPressEscape: true,
   drawerClass: '',
   bodyClass: '',
+  padded: undefined,
 })
 
 const emit = defineEmits<{
@@ -81,6 +87,8 @@ function setOpen(v: boolean) { innerOpen.value = v }
 function handleClose() { setOpen(false) }
 
 const drawerClassFull = computed(() => ['fc-drawer', props.drawerClass].filter(Boolean).join(' '))
+const bodyClassFull = computed(() => [props.bodyClass,
+  (props.padded ?? props.withHeader) ? 'fc-drawer__body--padded' : ''].filter(Boolean).join(' '))
 </script>
 
 <template>
@@ -94,7 +102,7 @@ const drawerClassFull = computed(() => ['fc-drawer', props.drawerClass].filter(B
     :close-on-click-modal="closeOnClickModal"
     :close-on-press-escape="closeOnPressEscape"
     :class="drawerClassFull"
-    :body-class="bodyClass"
+    :body-class="bodyClassFull"
     :before-close="() => { emit('before-close'); handleClose() }"
   >
     <template v-if="$slots.header" #header>
@@ -141,6 +149,11 @@ const drawerClassFull = computed(() => ['fc-drawer', props.drawerClass].filter(B
 
 .fc-drawer .el-drawer__body {
   padding: 0;
+}
+
+/* 正文留内边距的抽屉（padded，缺省 = 有标题栏就留）：和标题栏同一条起止线 */
+.el-drawer__body.fc-drawer__body--padded {
+  padding: var(--space-md) var(--space-lg);
 }
 
 .fc-drawer .el-drawer__title {

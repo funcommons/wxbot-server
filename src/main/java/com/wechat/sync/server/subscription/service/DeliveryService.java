@@ -7,13 +7,21 @@ import com.wechat.sync.server.common.PageVO;
 import com.wechat.sync.server.common.WxErrorCode;
 import com.wechat.sync.server.message.entity.WxMessageAttachmentEntity;
 import com.wechat.sync.server.message.entity.WxMessageEntity;
+import com.wechat.sync.server.message.entity.WxMessageSourceRelEntity;
 import com.wechat.sync.server.message.mapper.WxMessageAttachmentMapper;
 import com.wechat.sync.server.message.mapper.WxMessageMapper;
+import com.wechat.sync.server.message.mapper.WxMessageSourceRelMapper;
 import com.wechat.sync.server.msg.event.DomainEvents;
 import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryRowVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryStatsSubVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryStatsTotalsVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryStatsVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.MessageDigestVO;
 import com.wechat.sync.server.subscription.entity.WxConsumerEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionDeliveryEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
+import com.wechat.sync.server.subscription.mapper.DeliveryStatsRow;
+import com.wechat.sync.server.subscription.mapper.DeliveryStatsTotalsRow;
 import com.wechat.sync.server.subscription.mapper.WxConsumerMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionDeliveryMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionMapper;
@@ -51,11 +59,12 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class DeliveryService {
 
-    /** 状态闭集（§4 状态机；DB 列为大写英文值） */
+    /** 状态闭集（§4 状态机；DB 列为大写英文值）。SKIPPED 是 v1.2.1 的管理端终态（跳过=队列丢弃，不投了）。 */
     private static final String ST_PENDING = "PENDING";
     private static final String ST_DISPATCHED = "DISPATCHED";
     private static final String ST_DELIVERED = "DELIVERED";
     private static final String ST_DEAD = "DEAD";
+    private static final String ST_SKIPPED = "SKIPPED";
 
     /** 指数退避封顶（§5.2：min(base × 2^(n-1), 3600)） */
     static final int BACKOFF_CAP_SECONDS = 3600;
@@ -69,12 +78,13 @@ public class DeliveryService {
     private static final int ERROR_MAX_LEN = 512;
     /** 投递列表 status 过滤闭集（§4 状态机；管理员手输错误 → 10102） */
     private static final Set<String> DELIVERY_STATUS_FILTERS =
-            Set.of(ST_PENDING, ST_DISPATCHED, ST_DELIVERED, ST_DEAD);
+            Set.of(ST_PENDING, ST_DISPATCHED, ST_DELIVERED, ST_DEAD, ST_SKIPPED);
 
     private final WxSubscriptionDeliveryMapper deliveryMapper;
     private final WxSubscriptionMapper subscriptionMapper;
     private final WxConsumerMapper consumerMapper;
     private final WxMessageMapper messageMapper;
+    private final WxMessageSourceRelMapper sourceRelMapper;
     private final WxMessageAttachmentMapper attachmentMapper;
     private final ObjectMapper objectMapper;
 
@@ -405,26 +415,95 @@ public class DeliveryService {
     }
 
     /**
-     * 误投重投（§4 v1.1 救济）：DELIVERED → PENDING（attempts 续算、立即到期）。
-     * 仅 DELIVERED 可 redeliver（PENDING/DISPATCHED 本就未投 / DEAD 走 requeue-dead）→ 10402。
+     * 误投重投 / 重订阅（§4 v1.1 救济，v1.2.1 扩到 SKIPPED）：DELIVERED / SKIPPED → PENDING
+     * （attempts 续算、立即到期、error 清空）。DELIVERED 覆盖「服务端已标成功但消费方声称未收到」，
+     * SKIPPED 覆盖「跳过错了要重新入队」；PENDING/DISPATCHED 本就未投定 / DEAD 走 requeue-dead → 10402。
      */
     public long redeliver(long deliveryId, long consumerId) {
         WxSubscriptionDeliveryEntity row = requireDelivery(deliveryId);
         if (row.getConsumerId() == null || row.getConsumerId() != consumerId) {
             throw new ApiException(ApiCode.FORBIDDEN, "投递行不属于该消费者: " + deliveryId);
         }
-        if (!ST_DELIVERED.equals(row.getStatus())) {
+        if (!ST_DELIVERED.equals(row.getStatus()) && !ST_SKIPPED.equals(row.getStatus())) {
             throw new ApiException(ApiCode.STATE_CONFLICT,
-                    "仅 DELIVERED 可 redeliver，当前 " + row.getStatus() + ": " + deliveryId);
+                    "仅 DELIVERED/SKIPPED 可 redeliver，当前 " + row.getStatus() + ": " + deliveryId);
         }
         if (deliveryMapper.redeliver(deliveryId) == 0) {
-            // 并发竞态：已不再是 DELIVERED（被并发 redeliver / 清理）——按当前态定性
+            // 并发竞态：已不再是 DELIVERED/SKIPPED（被并发 redeliver / 清理）——按当前态定性
             throw new ApiException(ApiCode.STATE_CONFLICT,
-                    "redeliver 竞态失败，行已离开 DELIVERED: " + deliveryId);
+                    "redeliver 竞态失败，行已离开终态: " + deliveryId);
         }
         publishChanged(row, ST_PENDING, row.getAttempts());
         log.info("[Delivery] 误投重投 delivery={}（attempts 续算 {}）", deliveryId, row.getAttempts());
         return deliveryId;
+    }
+
+    /**
+     * 跳过（§4 v1.2.1，类 MQ 的 discard）：PENDING → SKIPPED（终态，不再投递）。
+     * 只动投递行（「投递意图」），原消息 wx_message 不动。DISPATCHED 在飞不拦（等它回到 PENDING
+     * 再跳）；已是终态 → 10402。0 行命中 = 并发竞态（被认领 / 被清理），按当前态定性。
+     */
+    public long skip(long deliveryId, long consumerId) {
+        WxSubscriptionDeliveryEntity row = requireDelivery(deliveryId);
+        if (row.getConsumerId() == null || row.getConsumerId() != consumerId) {
+            throw new ApiException(ApiCode.FORBIDDEN, "投递行不属于该消费者: " + deliveryId);
+        }
+        if (!ST_PENDING.equals(row.getStatus())) {
+            throw new ApiException(ApiCode.STATE_CONFLICT,
+                    "仅 PENDING 可跳过，当前 " + row.getStatus() + ": " + deliveryId);
+        }
+        if (deliveryMapper.skipPending(deliveryId) == 0) {
+            throw new ApiException(ApiCode.STATE_CONFLICT,
+                    "skip 竞态失败，行已离开 PENDING: " + deliveryId);
+        }
+        publishChanged(row, ST_SKIPPED, row.getAttempts());
+        log.info("[Delivery] 跳过 delivery={}（管理端队列丢弃）", deliveryId);
+        return deliveryId;
+    }
+
+    /** 跳过的管理端入口（{@code delivery.skip}）：归属校验同 redeliver。行不存在 → 10605。 */
+    public long skipAsAdmin(long deliveryId) {
+        return skip(deliveryId, requireDelivery(deliveryId).getConsumerId());
+    }
+
+    /**
+     * 清队（§4 v1.2.1，类 MQ 的 purge queue）的管理端入口（{@code delivery.skip_pending}）：
+     * 整订阅 PENDING → SKIPPED，返回跳过行数。订阅不存在 → 10605（同 requeueDeadAsAdmin 口径）。
+     * <b>不发逐行 {@code delivery.changed}</b>——清队一次可能出队几百行，逐行发会刷爆事件流；
+     * 管理端动作后自行刷新，其它页面靠下次列表请求看到新状态。
+     */
+    public int skipAllPendingAsAdmin(long subscriptionId) {
+        WxSubscriptionEntity subscription = subscriptionMapper.selectById(subscriptionId);
+        if (subscription == null) {
+            throw WxErrorCode.subscriptionNotFound("订阅", subscriptionId);
+        }
+        int skipped = deliveryMapper.skipAllPendingRows(subscriptionId);
+        log.info("[Delivery] 清队 subscription={} skipped={} 行", subscriptionId, skipped);
+        return skipped;
+    }
+
+    /**
+     * 队列积压统计（§6.6.8，{@code delivery.stats}）：总计一行 + 按订阅分组（PENDING 降序，最多 500 棵，
+     * 含 0 投递的订阅——空队列也要看得见）。filters 可选（{@code delivery_stats} 行的 consumer / subscription）。
+     */
+    public DeliveryStatsVO stats(Long consumerId, Long subscriptionId) {
+        return stats(consumerId, subscriptionId, null);
+    }
+
+    /** 队列统计加可选来源账号：投递行按消息来源过滤，订阅行只保留全局或 accounts 含该账号者。 */
+    public DeliveryStatsVO stats(Long consumerId, Long subscriptionId, String account) {
+        String accountFilter = trimToNull(account);
+        DeliveryStatsTotalsRow totals = deliveryMapper.selectStatsTotals(consumerId, subscriptionId, accountFilter);
+        List<DeliveryStatsRow> rows = deliveryMapper.selectStatsRows(consumerId, subscriptionId, accountFilter);
+        List<DeliveryStatsSubVO> subs = rows.stream()
+                .map(r -> new DeliveryStatsSubVO(r.subscriptionId(), r.name(), r.enabled(),
+                        r.deliveryMode(), r.consumerId(), r.consumerName(),
+                        r.pending(), r.dispatched(), r.delivered(), r.dead(), r.skipped(), r.lastDeliveryAt()))
+                .toList();
+        return new DeliveryStatsVO(
+                new DeliveryStatsTotalsVO(totals.pending(), totals.dispatched(), totals.delivered(),
+                        totals.dead(), totals.skipped(), totals.oldestPendingAt()),
+                subs);
     }
 
     /**
@@ -526,25 +605,118 @@ public class DeliveryService {
     }
 
     /**
-     * 投递列表（§4 死信管理视图 / §7 可观测，只读）：status 过滤闭集 PENDING/DISPATCHED/DELIVERED/DEAD
-     * （不分大小写，其它值 10102）；Offset 分页按 id 降序（新投递在前）。
+     * 投递列表（§4 死信管理视图 / §7 可观测 / §6.6.8 订阅记录页，只读）：status 过滤闭集
+     * PENDING/DISPATCHED/DELIVERED/DEAD/SKIPPED（不分大小写，其它值 10102）；Offset 分页按 id 降序
+     * （新投递在前）。v1.2.1 起 subscription_id / consumer_id 都可选（都给 = 双过滤，都缺 = 全部）——
+     * 记录页跨订阅看消费记录与积压。
      *
      * <p>订阅不存在 / 已软删不在这里拦——查出来的就是空页（与建订阅以来没有投递行同一个样子）；
-     * 需要「订阅必须存在」语义的救济操作（requeue-dead）各自先查订阅行。
+     * 需要「订阅必须存在」语义的救济操作（requeue-dead / skip_pending）各自先查订阅行。
+     *
+     * <p>展示字段（订阅名 / 消费者名 / 消息摘要 / 来源账号）就地回填：页大小有限，至多 4 次批量查询，
+     * 消息摘要只取展示列（不拖 content_raw 这类大字段）；原消息已被清理时摘要为 null、来源账号为空。
      */
-    public PageVO<DeliveryRowVO> listDeliveries(long subscriptionId, String status, long page, long pageSize) {
+    public PageVO<DeliveryRowVO> listDeliveries(Long subscriptionId, Long consumerId, String status,
+                                                long page, long pageSize) {
+        return listDeliveries(subscriptionId, consumerId, status, null, page, pageSize);
+    }
+
+    /** 投递列表加可选来源账号：消息具有该来源，且所属订阅对该账号生效；账号只作参数绑定。 */
+    public PageVO<DeliveryRowVO> listDeliveries(Long subscriptionId, Long consumerId, String status, String account,
+                                                long page, long pageSize) {
         String statusFilter = SubPathIds.requireStatus(status, DELIVERY_STATUS_FILTERS);
+        String accountFilter = trimToNull(account);
         PageVO.PageParams pp = PageVO.clamp(page, pageSize);
         LambdaQueryWrapper<WxSubscriptionDeliveryEntity> wrapper =
                 new LambdaQueryWrapper<WxSubscriptionDeliveryEntity>()
-                        .eq(WxSubscriptionDeliveryEntity::getSubscriptionId, subscriptionId)
+                        .apply(accountFilter != null,
+                                "EXISTS (SELECT 1 FROM wx_message_source_rel sr "
+                                        + "WHERE sr.message_id = wx_subscription_delivery.message_id AND sr.account = {0})",
+                                accountFilter)
+                        .apply(accountFilter != null,
+                                "EXISTS (SELECT 1 FROM wx_subscription scope_sub "
+                                        + "WHERE scope_sub.id = wx_subscription_delivery.subscription_id "
+                                        + "AND (scope_sub.filter->'accounts' IS NULL "
+                                        + "OR jsonb_exists(scope_sub.filter->'accounts', {0})))",
+                                accountFilter)
                         .orderByDesc(WxSubscriptionDeliveryEntity::getId);
+        if (subscriptionId != null) {
+            wrapper.eq(WxSubscriptionDeliveryEntity::getSubscriptionId, subscriptionId);
+        }
+        if (consumerId != null) {
+            wrapper.eq(WxSubscriptionDeliveryEntity::getConsumerId, consumerId);
+        }
         if (statusFilter != null) {
             wrapper.eq(WxSubscriptionDeliveryEntity::getStatus, statusFilter);
         }
         Page<WxSubscriptionDeliveryEntity> result =
                 deliveryMapper.selectPage(new Page<>(pp.page(), pp.pageSize()), wrapper);
-        return PageVO.map(result.getRecords(), result.getTotal(), pp.page(), pp.pageSize(), DeliveryRowVO::from);
+        List<WxSubscriptionDeliveryEntity> rows = result.getRecords();
+        Map<Long, WxSubscriptionEntity> subs = rows.isEmpty() ? Map.of()
+                : subscriptionMapper.selectList(new LambdaQueryWrapper<WxSubscriptionEntity>()
+                        .select(WxSubscriptionEntity::getId, WxSubscriptionEntity::getName)
+                        .in(WxSubscriptionEntity::getId, rows.stream()
+                                .map(WxSubscriptionDeliveryEntity::getSubscriptionId).distinct().toList()))
+                .stream().collect(Collectors.toMap(WxSubscriptionEntity::getId, Function.identity()));
+        Map<Long, WxConsumerEntity> consumers = rows.isEmpty() ? Map.of()
+                : consumerMapper.selectList(new LambdaQueryWrapper<WxConsumerEntity>()
+                        .select(WxConsumerEntity::getId, WxConsumerEntity::getName)
+                        .in(WxConsumerEntity::getId, rows.stream()
+                                .map(WxSubscriptionDeliveryEntity::getConsumerId).filter(java.util.Objects::nonNull)
+                                .distinct().toList()))
+                .stream().collect(Collectors.toMap(WxConsumerEntity::getId, Function.identity()));
+        List<Long> messageIds = rows.stream().map(WxSubscriptionDeliveryEntity::getMessageId)
+                .filter(java.util.Objects::nonNull).distinct().toList();
+        Map<Long, WxMessageEntity> messages = messageIds.isEmpty() ? Map.of()
+                : messageMapper.selectList(new LambdaQueryWrapper<WxMessageEntity>()
+                        .select(WxMessageEntity::getId, WxMessageEntity::getChatUsername, WxMessageEntity::getIsGroup,
+                                WxMessageEntity::getTypeName, WxMessageEntity::getSenderUsername,
+                                WxMessageEntity::getBody, WxMessageEntity::getCreateTime)
+                        .in(WxMessageEntity::getId, messageIds))
+                .stream().collect(Collectors.toMap(WxMessageEntity::getId, Function.identity()));
+        Map<Long, List<String>> sourceAccounts = selectSourceAccounts(messageIds);
+        List<DeliveryRowVO> vos = rows.stream().map(e -> {
+            WxSubscriptionEntity sub = subs.get(e.getSubscriptionId());
+            WxConsumerEntity consumer = e.getConsumerId() == null ? null : consumers.get(e.getConsumerId());
+            WxMessageEntity m = e.getMessageId() == null ? null : messages.get(e.getMessageId());
+            MessageDigestVO digest = m == null ? null : new MessageDigestVO(m.getId(), m.getChatUsername(),
+                    m.getIsGroup(), m.getTypeName(), m.getSenderUsername(), preview(m.getBody()), m.getCreateTime());
+            List<String> sources = m == null ? List.of() : sourceAccounts.getOrDefault(e.getMessageId(), List.of());
+            return DeliveryRowVO.from(e).withDisplay(sub == null ? null : sub.getName(),
+                    consumer == null ? null : consumer.getName(), digest, sources);
+        }).toList();
+        return PageVO.map(vos, result.getTotal(), pp.page(), pp.pageSize(), Function.identity());
+    }
+
+    /** 正文预览截到 120 字符（只是列表里认消息用，全文走 message.get）。 */
+    private static String preview(String body) {
+        if (body == null || body.length() <= 120) {
+            return body;
+        }
+        return body.substring(0, 120) + "…";
+    }
+
+    /** 当页消息来源一次 IN 取回；SQL 按 account 排序，这里按 message_id 聚合去重且保住该顺序。 */
+    private Map<Long, List<String>> selectSourceAccounts(List<Long> messageIds) {
+        if (messageIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, List<String>> out = new LinkedHashMap<>();
+        List<WxMessageSourceRelEntity> rows = sourceRelMapper.selectList(
+                new LambdaQueryWrapper<WxMessageSourceRelEntity>()
+                        .select(WxMessageSourceRelEntity::getMessageId, WxMessageSourceRelEntity::getAccount)
+                        .in(WxMessageSourceRelEntity::getMessageId, messageIds)
+                        .orderByAsc(WxMessageSourceRelEntity::getAccount));
+        for (WxMessageSourceRelEntity row : rows) {
+            if (row.getMessageId() == null || row.getAccount() == null) {
+                continue;
+            }
+            List<String> accounts = out.computeIfAbsent(row.getMessageId(), k -> new ArrayList<>());
+            if (!accounts.contains(row.getAccount())) {
+                accounts.add(row.getAccount());
+            }
+        }
+        return out;
     }
 
     // ============================================================ 终态重放判定（口径同 TaskService.replayOrLeaseLost）
@@ -746,6 +918,14 @@ public class DeliveryService {
     private List<Long> consumerIds(List<WxSubscriptionDeliveryEntity> rows) {
         return rows.stream().map(WxSubscriptionDeliveryEntity::getConsumerId)
                 .filter(java.util.Objects::nonNull).distinct().toList();
+    }
+
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String trimError(String error) {

@@ -5,12 +5,19 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wechat.sync.server.common.PageVO;
 import com.wechat.sync.server.message.entity.WxMessageEntity;
+import com.wechat.sync.server.message.entity.WxMessageSourceRelEntity;
 import com.wechat.sync.server.message.mapper.WxMessageAttachmentMapper;
 import com.wechat.sync.server.message.mapper.WxMessageMapper;
+import com.wechat.sync.server.message.mapper.WxMessageSourceRelMapper;
 import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryRowVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryStatsSubVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryStatsTotalsVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.DeliveryStatsVO;
 import com.wechat.sync.server.subscription.entity.WxConsumerEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionDeliveryEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
+import com.wechat.sync.server.subscription.mapper.DeliveryStatsRow;
+import com.wechat.sync.server.subscription.mapper.DeliveryStatsTotalsRow;
 import com.wechat.sync.server.subscription.mapper.WxConsumerMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionDeliveryMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionMapper;
@@ -28,6 +35,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -60,7 +68,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * ⑥ DLQ 救济（requeueDeadRows / redeliver mapper 原语，SQL 语义锚在 SubscriptionEntitiesMappingTest）；
  * ⑦ authenticateConsumer（sha256 十六进制 + 10300 field=consumer_token 口径）。
  *
- * <p><b>对齐记录</b>（测试叉发明面 → 落盘现实，断言意图全保留）：ctor 6 参（+attachmentMapper/objectMapper）；
+ * <p><b>对齐记录</b>（测试叉发明面 → 落盘现实，断言意图全保留）：ctor 7 参（+sourceRelMapper/attachmentMapper/objectMapper）；
  * complete/fail 返回 WebhookReportResult(replayed,status)（非 void）；pull 返回 PullResultVO（组件名
  * messages 非 items）；ack/nack 逐行命令对（非单 lease 批量）；行缺失统一 10605（requireDelivery 先行，
  * 原「行缺失 10606」翻转）；nack scope 不符 10605（原假设 10300）；requeueDead/redeliver 走 mapper
@@ -86,6 +94,7 @@ class DeliveryServiceTest {
     @Mock private WxSubscriptionMapper subscriptionMapper;
     @Mock private WxConsumerMapper consumerMapper;
     @Mock private WxMessageMapper messageMapper;
+    @Mock private WxMessageSourceRelMapper sourceRelMapper;
     @Mock private WxMessageAttachmentMapper attachmentMapper;
 
     private DeliveryService service;
@@ -93,13 +102,13 @@ class DeliveryServiceTest {
     @BeforeAll
     static void initTableInfo() {
         MpTestTables.init(WxSubscriptionDeliveryEntity.class, WxSubscriptionEntity.class,
-                WxConsumerEntity.class);
+                WxConsumerEntity.class, WxMessageEntity.class, WxMessageSourceRelEntity.class);
     }
 
     @BeforeEach
     void setUp() {
         service = new DeliveryService(deliveryMapper, subscriptionMapper, consumerMapper,
-                messageMapper, attachmentMapper, JSON);
+                messageMapper, sourceRelMapper, attachmentMapper, JSON);
     }
 
     // ------------------------------------------------------------ 夹具
@@ -147,6 +156,13 @@ class DeliveryServiceTest {
         msg.setContentRaw("<xml>大字段不投递</xml>");
         msg.setContentSha256("deadbeef");
         return msg;
+    }
+
+    private WxMessageSourceRelEntity sourceRel(long messageId, String account) {
+        WxMessageSourceRelEntity rel = new WxMessageSourceRelEntity();
+        rel.setMessageId(messageId);
+        rel.setAccount(account);
+        return rel;
     }
 
     private WxConsumerEntity consumer(String tokenHash) {
@@ -771,12 +787,16 @@ class DeliveryServiceTest {
         page.setRecords(List.of(deadRow()));
         page.setTotal(21);
         given(deliveryMapper.selectPage(any(), any())).willReturn(page);
+        given(subscriptionMapper.selectList(any())).willReturn(List.of());
+        given(consumerMapper.selectList(any())).willReturn(List.of());
+        given(messageMapper.selectList(any())).willReturn(List.of());
 
-        PageVO<DeliveryRowVO> vo = service.listDeliveries(SUB_ID, " dead ", 1, 20);
+        PageVO<DeliveryRowVO> vo = service.listDeliveries(SUB_ID, null, " dead ", 1, 20);
 
         assertThat(vo.list()).hasSize(1);
         assertThat(vo.list().get(0).status()).isEqualTo("DEAD");
         assertThat(vo.list().get(0).attempts()).isEqualTo(8);
+        assertThat(vo.list().get(0).sourceAccounts()).as("旧 from() 的来源列表缺省为空，不为 null").isEmpty();
         assertThat(vo.total()).isEqualTo(21);
         assertThat(vo.page()).isEqualTo(1);
         assertThat(vo.pageSize()).isEqualTo(20);
@@ -790,7 +810,7 @@ class DeliveryServiceTest {
     void listDeliveriesWithoutAStatusFilterClampsPagingAndFiltersBySubscriptionOnly() {
         given(deliveryMapper.selectPage(any(), any())).willReturn(Page.of(1, 200));
 
-        PageVO<DeliveryRowVO> vo = service.listDeliveries(SUB_ID, "  ", 0, 9999);
+        PageVO<DeliveryRowVO> vo = service.listDeliveries(SUB_ID, null, "  ", 0, 9999);
 
         assertThat(vo.list()).isEmpty();
         assertThat(vo.page()).isEqualTo(1);
@@ -802,8 +822,88 @@ class DeliveryServiceTest {
 
     @Test
     void listDeliveriesRejectsAnUnknownStatusBeforeQuerying() {
-        assertThat(bizCode(() -> service.listDeliveries(SUB_ID, "WHAT", 1, 20))).isEqualTo(10102);
+        assertThat(bizCode(() -> service.listDeliveries(SUB_ID, null, "WHAT", 1, 20))).isEqualTo(10102);
         verify(deliveryMapper, never()).selectPage(any(), any());
+    }
+
+    /** v1.2.1 记录页：subscription_id / consumer_id 都可选；展示字段就地回填（正文截 120）。 */
+    @Test
+    void listDeliveriesResolvesNamesAndMessageDigestAndTruncatesTheBody() {
+        WxSubscriptionDeliveryEntity pending = row(34L, 999L, "PENDING", 0, 8, null);
+        Page<WxSubscriptionDeliveryEntity> page = Page.of(1, 20);
+        page.setRecords(List.of(pending));
+        page.setTotal(1);
+        given(deliveryMapper.selectPage(any(), any())).willReturn(page);
+
+        WxSubscriptionEntity sub = sub("POLL");
+        sub.setName("订单群");
+        given(subscriptionMapper.selectList(any())).willReturn(List.of(sub));
+        WxConsumerEntity consumer = new WxConsumerEntity();
+        consumer.setId(CONSUMER_ID);
+        consumer.setName("订单机器人");
+        given(consumerMapper.selectList(any())).willReturn(List.of(consumer));
+        StringBuilder body = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            body.append("正文字段超长时截断");
+        }
+        given(messageMapper.selectList(any())).willReturn(List.of(messageEntity(999L, body.toString())));
+
+        PageVO<DeliveryRowVO> vo = service.listDeliveries(null, CONSUMER_ID, null, 1, 20);
+
+        assertThat(vo.list()).hasSize(1);
+        DeliveryRowVO enriched = vo.list().get(0);
+        assertThat(enriched.subscriptionName()).isEqualTo("订单群");
+        assertThat(enriched.consumerName()).isEqualTo("订单机器人");
+        assertThat(enriched.message()).isNotNull();
+        assertThat(enriched.message().body()).as("正文截到 120 字符 + 省略号").hasSize(121);
+        assertThat(enriched.message().body()).endsWith("…");
+        assertThat(capturedListWrapper().getParamNameValuePairs().values())
+                .as("不带订阅 = 只按 consumer_id 过滤").containsExactly(CONSUMER_ID);
+    }
+
+    /** 来源账号过滤走投递行 message_id 的参数化 EXISTS，不拿账号拼 SQL。 */
+    @Test
+    void listDeliveriesAccountFilterAddsExistsWithBoundParameter() {
+        given(deliveryMapper.selectPage(any(), any())).willReturn(Page.of(1, 20));
+
+        service.listDeliveries(null, null, null, "  wxid_a  ", 1, 20);
+
+        LambdaQueryWrapper<WxSubscriptionDeliveryEntity> wrapper = capturedListWrapper();
+        String sql = wrapper.getSqlSegment();
+        assertThat(sql).contains("EXISTS").contains("wx_message_source_rel")
+                .contains("wx_subscription_delivery.message_id").contains("sr.account =")
+                .contains("scope_sub.filter->'accounts'").contains("jsonb_exists");
+        assertThat(sql).doesNotContain("wxid_a");
+        assertThat(wrapper.getParamNameValuePairs().values()).containsExactly("wxid_a", "wxid_a");
+    }
+
+    /** 同页来源一次 IN 回填、按 account 排序去重；原消息不存在时即使有孤儿来源行也回空列表。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void listDeliveriesBackfillsSourceAccountsInOneBatchAndDedupsPerMessage() {
+        WxSubscriptionDeliveryEntity first = row(34L, 999L, "PENDING", 0, 8, null);
+        WxSubscriptionDeliveryEntity second = row(35L, 1000L, "PENDING", 0, 8, null);
+        Page<WxSubscriptionDeliveryEntity> page = Page.of(1, 20);
+        page.setRecords(List.of(first, second));
+        page.setTotal(2);
+        given(deliveryMapper.selectPage(any(), any())).willReturn(page);
+        given(messageMapper.selectList(any())).willReturn(List.of(messageEntity(999L, "正文")));
+        given(sourceRelMapper.selectList(any())).willReturn(List.of(
+                sourceRel(999L, "wxid_a"), sourceRel(999L, "wxid_b"), sourceRel(999L, "wxid_a"),
+                sourceRel(1000L, "wxid_orphan")));
+
+        PageVO<DeliveryRowVO> result = service.listDeliveries(null, null, null, 1, 20);
+
+        assertThat(result.list().get(0).sourceAccounts()).containsExactly("wxid_a", "wxid_b");
+        assertThat(result.list().get(1).message()).as("第二条原消息已不存在").isNull();
+        assertThat(result.list().get(1).sourceAccounts()).isEmpty();
+        ArgumentCaptor<LambdaQueryWrapper<WxMessageSourceRelEntity>> sources =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(sourceRelMapper).selectList(sources.capture());
+        String sql = sources.getValue().getSqlSegment();
+        assertThat(sql).contains("message_id IN").contains("ORDER BY").contains("account");
+        assertThat(sources.getValue().getParamNameValuePairs().values())
+                .containsExactlyInAnyOrder(999L, 1000L);
     }
 
     /** admin 入口把订阅行自带的 consumer_id 回填给状态机（校验保留以复用同一路径）。 */
@@ -823,6 +923,119 @@ class DeliveryServiceTest {
 
         assertThat(bizCode(() -> service.requeueDeadAsAdmin(SUB_ID))).isEqualTo(10605);
         verify(deliveryMapper, never()).requeueDeadRows(anyLong());
+    }
+
+    // ------------------------------------------------------------ v1.2.1 跳过 / 清队 / 重订阅 / 队列统计
+
+    /** 跳过（discard）：PENDING → SKIPPED 走条件原语；DISPATCHED 在飞不拦、终态 10402。 */
+    @Test
+    void skipMovesOnlyPendingRowsToSkipped() {
+        given(deliveryMapper.selectById(501L)).willReturn(row(501L, 11L, "PENDING", 0, 8, null));
+        given(deliveryMapper.skipPending(501L)).willReturn(1);
+
+        assertThat(service.skipAsAdmin(501L)).isEqualTo(501L);
+        verify(deliveryMapper).skipPending(501L);
+    }
+
+    @Test
+    void skipRejectsDispatchedAndTerminalRowsWith10402() {
+        given(deliveryMapper.selectById(501L)).willReturn(row(501L, 11L, "DISPATCHED", 1, 8, LEASE_A));
+        assertThat(bizCode(() -> service.skipAsAdmin(501L))).isEqualTo(10402);
+
+        given(deliveryMapper.selectById(502L)).willReturn(row(502L, 11L, "SKIPPED", 0, 8, null));
+        assertThat(bizCode(() -> service.skipAsAdmin(502L))).as("已是 SKIPPED 再跳 → 10402").isEqualTo(10402);
+
+        verify(deliveryMapper, never()).skipPending(anyLong());
+    }
+
+    @Test
+    void skipRejectsAMissingRowWith10605() {
+        given(deliveryMapper.selectById(503L)).willReturn(null);
+        assertThat(bizCode(() -> service.skipAsAdmin(503L))).isEqualTo(10605);
+    }
+
+    @Test
+    void skipRaceFallsBackTo10402WhenTheConditionalUpdateMisses() {
+        given(deliveryMapper.selectById(501L)).willReturn(row(501L, 11L, "PENDING", 0, 8, null));
+        given(deliveryMapper.skipPending(501L)).willReturn(0);
+
+        assertThat(bizCode(() -> service.skipAsAdmin(501L)))
+                .as("0 行命中 = 被并发认领 / 清理").isEqualTo(10402);
+    }
+
+    /** 重订阅：SKIPPED → PENDING（redeliver 原语扩到 SKIPPED）。 */
+    @Test
+    void redeliverAcceptsSkippedRows() {
+        given(deliveryMapper.selectById(501L)).willReturn(row(501L, 11L, "SKIPPED", 2, 8, null));
+        given(deliveryMapper.redeliver(501L)).willReturn(1);
+
+        assertThat(service.redeliverAsAdmin(501L)).isEqualTo(501L);
+        verify(deliveryMapper).redeliver(501L);
+    }
+
+    @Test
+    void redeliverStillRejectsPendingRows() {
+        given(deliveryMapper.selectById(501L)).willReturn(row(501L, 11L, "PENDING", 0, 8, null));
+
+        assertThat(bizCode(() -> service.redeliverAsAdmin(501L))).isEqualTo(10402);
+        verify(deliveryMapper, never()).redeliver(anyLong());
+    }
+
+    /** 清队（purge）：整订阅 PENDING → SKIPPED，返回行数；订阅缺失 10605。 */
+    @Test
+    void skipAllPendingAsAdminPurgesTheWholeQueue() {
+        given(subscriptionMapper.selectById(SUB_ID)).willReturn(sub("POLL"));
+        given(deliveryMapper.skipAllPendingRows(SUB_ID)).willReturn(5);
+
+        assertThat(service.skipAllPendingAsAdmin(SUB_ID)).isEqualTo(5);
+        verify(deliveryMapper).skipAllPendingRows(SUB_ID);
+    }
+
+    @Test
+    void skipAllPendingAsAdminRejectsAMissingSubscriptionWith10605() {
+        given(subscriptionMapper.selectById(SUB_ID)).willReturn(null);
+
+        assertThat(bizCode(() -> service.skipAllPendingAsAdmin(SUB_ID))).isEqualTo(10605);
+        verify(deliveryMapper, never()).skipAllPendingRows(anyLong());
+    }
+
+    /** 队列统计：mapper 两行 → VO 原样映射。 */
+    @Test
+    void statsMapsTotalsAndPerSubscriptionRows() {
+        given(deliveryMapper.selectStatsTotals(isNull(), isNull(), isNull()))
+                .willReturn(new DeliveryStatsTotalsRow(3, 1, 9, 2, 1,
+                        OffsetDateTime.parse("2026-12-15T03:00:00+08:00")));
+        given(deliveryMapper.selectStatsRows(isNull(), isNull(), isNull())).willReturn(List.of(
+                new DeliveryStatsRow(SUB_ID, "订单群", 1, "POLL", CONSUMER_ID, "订单机器人",
+                        3, 1, 9, 2, 1, OffsetDateTime.parse("2026-12-15T03:30:00+08:00"))));
+
+        DeliveryStatsVO vo = service.stats(null, null);
+
+        assertThat(vo.totals().pending()).isEqualTo(3);
+        assertThat(vo.totals().dispatched()).isEqualTo(1);
+        assertThat(vo.totals().delivered()).isEqualTo(9);
+        assertThat(vo.totals().dead()).isEqualTo(2);
+        assertThat(vo.totals().skipped()).isEqualTo(1);
+        assertThat(vo.totals().oldestPendingAt()).isNotNull();
+        assertThat(vo.subscriptions()).hasSize(1);
+        DeliveryStatsSubVO subVo = vo.subscriptions().get(0);
+        assertThat(subVo.subscriptionId()).isEqualTo(SUB_ID);
+        assertThat(subVo.consumerName()).isEqualTo("订单机器人");
+        assertThat(subVo.pending()).isEqualTo(3);
+        assertThat(subVo.lastDeliveryAt()).isNotNull();
+    }
+
+    @Test
+    void statsAccountFilterIsTrimmedAndForwardedToBothMapperQueries() {
+        given(deliveryMapper.selectStatsTotals(CONSUMER_ID, SUB_ID, "wxid_a"))
+                .willReturn(new DeliveryStatsTotalsRow(1, 0, 0, 0, 0, null));
+        given(deliveryMapper.selectStatsRows(CONSUMER_ID, SUB_ID, "wxid_a")).willReturn(List.of());
+
+        DeliveryStatsVO vo = service.stats(CONSUMER_ID, SUB_ID, "  wxid_a  ");
+
+        assertThat(vo.totals().pending()).isEqualTo(1);
+        verify(deliveryMapper).selectStatsTotals(CONSUMER_ID, SUB_ID, "wxid_a");
+        verify(deliveryMapper).selectStatsRows(CONSUMER_ID, SUB_ID, "wxid_a");
     }
 
     @Test

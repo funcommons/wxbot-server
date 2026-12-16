@@ -20,6 +20,7 @@ import com.wechat.sync.server.subscription.entity.WxSubscriptionDeliveryEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
 import com.wechat.sync.server.subscription.entity.WxSubDeliveryCursorEntity;
 import com.wechat.sync.server.subscription.mapper.DeliveryEnqueueRow;
+import com.wechat.sync.server.subscription.mapper.ScopeBackstopRow;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionDeliveryMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubDeliveryCursorMapper;
@@ -68,7 +69,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * 入队行带订阅快照 max_attempts/lease_seconds，§2.3 去规范化）；
  * ④ ingest 接线（§3.1：只对 inserted 新消息触发，merged/unchanged 不触发；trigger 缺位=T4 原状；
  * 真实 Trigger 的吞失败在 ingest 链路终点复验）；
- * ⑤ 补扫 runBackstop（§3.2：游标高水位推进、仅在水位可前进时推进、行数透传）。
+ * ⑤ 补扫 runBackstop（§3.2：游标高水位推进、仅在水位可前进时推进、行数透传）；
+ * ⑥ 会话名称目录（v1.2.0）：目录随订阅快照一起换，按名称的会话范围条件靠它命中；没装配目录时只有按 ID 的能命中；
+ * ⑦ 补扫第二段（v1.2.0）：带会话范围条件的订阅在内存里判范围，只把命中的批量入队，坏 filter 的订阅跳过不拖垮本轮。
  *
  * <p>落盘契约（照业务实现断言）：SubscriptionMatcher 构造器 (WxSubscriptionMapper)，
  * 方法 refresh()/snapshotSize()/match(account, List&lt;IncomingMessage&gt;)→List&lt;DeliveryEnqueueRow&gt;；
@@ -76,6 +79,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
  * trigger(account, List&lt;IncomingMessage&gt;)→int（空表 0、异常吞掉 -1）；
  * WxSubscriptionDeliveryMapper.enqueueBatch(List&lt;DeliveryEnqueueRow&gt;)→int；
  * SubscriptionBackstopService 构造器 (cursorMapper, deliveryMapper, messageMapper)，
+ * 注入字段 matcher（@Autowired(required=false)，取会话名称目录）；
+ * SubscriptionMatcher 注入字段 directoryLoader（@Autowired(required=false)），方法 directory()/refreshQuietly()；
  * runBackstop()/runBackstop(int)；MessagesIngestService 注入字段 subscriptionTrigger
  * （@Autowired(required=false)，类型 SubscriptionTrigger，构造器零变化）。
  */
@@ -443,6 +448,120 @@ class SubscriptionMatcherTest {
         verify(cursorMapper, never()).upsertGlobalCursor(anyString(), anyLong());
     }
 
+    // ==================== ⑥ 会话名称目录随快照换（v1.2.0） ====================
+
+    @Test
+    void refreshLoadsTheChatNameDirectoryTogetherWithTheSubscriptions() {
+        ChatDirectoryLoader loader = mock(ChatDirectoryLoader.class);
+        ChatDirectory directory = ChatDirectory.of(List.of(
+                new ChatDirectory.Entry(ACCOUNT, CHAT, List.of("包邮交流群"), List.of("客户"))));
+        given(loader.load()).willReturn(directory);
+        given(subscriptionMapper.selectList(any())).willReturn(List.of(sub("{\"groups\":[{\"name\":\"包邮*\"}]}")));
+        ReflectionTestUtils.setField(matcher, "directoryLoader", loader);
+
+        matcher.refresh();
+
+        assertThat(matcher.directory()).as("补扫 / 预览拿到的就是这一份目录").isSameAs(directory);
+        assertThat(matcher.match(ACCOUNT, List.of(incoming(101L))))
+                .as("按群名的条件命中：名字来自快照里的目录，匹配不读库").hasSize(1);
+        verify(loader).load();
+        verifyNoInteractions(deliveryMapper);
+
+        // 再刷一次：目录跟着换新的
+        ChatDirectory renamed = ChatDirectory.of(List.of(
+                new ChatDirectory.Entry(ACCOUNT, CHAT, List.of("改了群名"), List.of())));
+        given(loader.load()).willReturn(renamed);
+        matcher.refresh();
+        assertThat(matcher.directory()).isSameAs(renamed);
+        assertThat(matcher.match(ACCOUNT, List.of(incoming(102L)))).as("旧名字的条件不再命中").isEmpty();
+    }
+
+    @Test
+    void withoutADirectoryLoaderOnlyIdConditionsCanHit() {
+        // 单测直接 new 出来的匹配器没有目录：按 ID 的条件照常判，按名称 / 备注的一律不命中（宁窄勿宽）
+        WxSubscriptionEntity byId = sub("{\"groups\":[{\"id\":\"t10room*@chatroom\"}]}");
+        WxSubscriptionEntity byName = sub("{\"contacts\":[{\"name\":\"张*\"}]}");
+        WxSubscriptionEntity byRemark = sub("{\"groups\":[{\"remark\":\"客户\"}]}");
+        byId.setId(11L);
+        byName.setId(12L);
+        byRemark.setId(13L);
+        given(subscriptionMapper.selectList(any())).willReturn(List.of(byId, byName, byRemark));
+        matcher.refresh();
+
+        List<DeliveryEnqueueRow> rows = matcher.match(ACCOUNT, List.of(incoming(101L)));
+
+        assertThat(rows).extracting(DeliveryEnqueueRow::getSubscriptionId).as("只有按 ID 的那一颗命中")
+                .containsExactly(11L);
+        assertThat(matcher.directory().isEmpty()).isTrue();
+    }
+
+    @Test
+    void refreshFailureKeepsThePreviousSnapshot() {
+        // 刷新中途 DB 读失败：上抛给调度器记日志，快照保持上一份（刷新失败不空窗，§3.3）
+        given(subscriptionMapper.selectList(any())).willReturn(List.of(sub("{}")));
+        matcher.refresh();
+        assertThat(matcher.snapshotSize()).isEqualTo(1);
+        assertThat(matcher.match(ACCOUNT, List.of(incoming(101L)))).hasSize(1);
+
+        given(subscriptionMapper.selectList(any())).willThrow(new RuntimeException("db down"));
+        assertThatThrownBy(() -> matcher.refresh()).hasMessage("db down");
+        assertThat(matcher.snapshotSize()).as("失败的那一轮不换快照").isEqualTo(1);
+        assertThatCode(() -> matcher.refreshQuietly()).as("静默版只吞不抛").doesNotThrowAnyException();
+    }
+
+    // ==================== ⑦ 补扫第二段：会话范围在内存里判（v1.2.0） ====================
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void backstopScopePhaseJudgesTheRangeInMemoryAndEnqueuesOnlyTheHits() {
+        SubscriptionMatcher snapshot = mock(SubscriptionMatcher.class);
+        given(snapshot.directory()).willReturn(ChatDirectory.of(List.of(
+                new ChatDirectory.Entry(ACCOUNT, "t10it_named@chatroom", List.of("包邮交流群"), List.of()))));
+        ReflectionTestUtils.setField(backstop, "matcher", snapshot);
+        given(cursorMapper.selectOne(any())).willReturn(cursorRow(100L));
+        given(messageMapper.selectOne(any())).willReturn(null);
+        given(deliveryMapper.backstopEnqueue(eq(100L), eq(600))).willReturn(0);
+        String byName = "{\"groups\":[{\"name\":\"包邮*\"}],\"type_codes\":[\"1\"]}";
+        given(deliveryMapper.selectScopeBackstopCandidates(100L, 600)).willReturn(List.of(
+                scopeRow(11L, 201L, "t10it_named@chatroom", byName, 5, 30),      // 名称条件命中
+                scopeRow(11L, 202L, "t10it_other@chatroom", byName, 5, 30),      // 名字不对 → 不命中
+                scopeRow(12L, 203L, "t10it_direct", "{\"chats\":[\"t10it_direct\"],\"contacts\":[{\"name\":\"张*\"}]}",
+                        8, 60),                                                   // chats 与另两键是「或」→ 命中
+                scopeRow(13L, 204L, "t10it_named@chatroom", "{not-json", 8, 60)));  // 坏 filter：跳过这一颗，不拖垮本轮
+        given(deliveryMapper.enqueueBatchReturning(anyList())).willReturn(
+                List.of(new WxSubscriptionDeliveryEntity(), new WxSubscriptionDeliveryEntity()));
+
+        int inserted = backstop.runBackstop();
+
+        assertThat(inserted).as("实际新插入行数 = 命中并批量入队的那些").isEqualTo(2);
+        ArgumentCaptor<List<DeliveryEnqueueRow>> rows = ArgumentCaptor.forClass(List.class);
+        verify(deliveryMapper).enqueueBatchReturning(rows.capture());
+        assertThat(rows.getValue()).extracting(DeliveryEnqueueRow::getMessageId).containsExactly(201L, 203L);
+        assertThat(rows.getValue().get(0).getSubscriptionId()).isEqualTo(11L);
+        assertThat(rows.getValue().get(0).getMaxAttempts()).as("入队快照取自订阅行").isEqualTo(5);
+        assertThat(rows.getValue().get(0).getLeaseSeconds()).isEqualTo(30);
+        verify(deliveryMapper, never()).enqueueBatch(anyList());
+        verify(cursorMapper, never()).upsertGlobalCursor(anyString(), anyLong());     // 空窗不推水位
+    }
+
+    @Test
+    void backstopScopePhaseWithNoCandidatesOrNoSnapshotIsANoop() {
+        given(cursorMapper.selectOne(any())).willReturn(cursorRow(100L));
+        given(messageMapper.selectOne(any())).willReturn(null);
+        given(deliveryMapper.backstopEnqueue(eq(100L), eq(600))).willReturn(3);
+        given(deliveryMapper.selectScopeBackstopCandidates(100L, 600)).willReturn(List.of());
+        assertThat(backstop.runBackstop()).isEqualTo(3);
+        verify(deliveryMapper, never()).enqueueBatchReturning(anyList());
+
+        // 没装配匹配器 = 空名称目录：按名称的条件不命中，按 ID 的照常
+        given(deliveryMapper.selectScopeBackstopCandidates(100L, 600)).willReturn(List.of(
+                scopeRow(11L, 201L, "t10it_named@chatroom", "{\"groups\":[{\"name\":\"包邮*\"}]}", 8, 60),
+                scopeRow(14L, 202L, "t10it_named@chatroom", "{\"groups\":[{\"id\":\"t10it_*@chatroom\"}]}", 8, 60)));
+        given(deliveryMapper.enqueueBatchReturning(anyList())).willReturn(List.of(new WxSubscriptionDeliveryEntity()));
+        assertThat(backstop.runBackstop()).as("第一段的 3 行 + 第二段按 ID 命中的 1 行").isEqualTo(4);
+        verify(deliveryMapper).enqueueBatchReturning(anyList());
+    }
+
     // ==================== 造数辅助 ====================
 
     /** Parsed 谓词直判（六键矩阵用）：filter JSON → parse → matches(实体字段展开)。 */
@@ -467,6 +586,19 @@ class SubscriptionMatcherTest {
         e.setMaxAttempts(8);
         e.setVisibleSeconds(60);
         return e;
+    }
+
+    private static ScopeBackstopRow scopeRow(long subscriptionId, long messageId, String chat,
+                                             String filter, int maxAttempts, int leaseSeconds) {
+        ScopeBackstopRow row = new ScopeBackstopRow();
+        row.setSubscriptionId(subscriptionId);
+        row.setConsumerId(22L);
+        row.setMessageId(messageId);
+        row.setMaxAttempts(maxAttempts);
+        row.setLeaseSeconds(leaseSeconds);
+        row.setChatUsername(chat);
+        row.setFilterJson(filter);
+        return row;
     }
 
     private static WxMessageEntity msgEnt(String chat, String sender, String typeCode, String body,

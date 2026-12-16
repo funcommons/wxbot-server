@@ -254,6 +254,31 @@
   "message" : "visible_seconds 必须 1..86400: 0",
   "error" : null
 }, {
+  "type" : "subscription.update",
+  "code" : 10604,
+  "message" : "订阅 filter 非法: 未知 filter 键: nope",
+  "error" : null
+}, {
+  "type" : "subscription.update",
+  "code" : 10604,
+  "message" : "订阅 filter 非法: groups[0].name 必须是字符串",
+  "error" : null
+}, {
+  "type" : "subscription.update",
+  "code" : 10102,
+  "message" : "delivery_mode 只允许 POLL/WEBHOOK: SQS",
+  "error" : null
+}, {
+  "type" : "subscription.update",
+  "code" : 10102,
+  "message" : "name 超过最大 64 字符",
+  "error" : null
+}, {
+  "type" : "subscription.preview",
+  "code" : 10604,
+  "message" : "订阅 filter 非法: contacts 必须是由条件对象组成的数组",
+  "error" : null
+}, {
   "type" : "subscription.delete",
   "code" : 10605,
   "message" : "订阅不存在或已软删: 999999999",
@@ -274,6 +299,11 @@
   "message" : "参数 [enabled] 类型不匹配，需要类型: Integer",
   "error" : null
 }, {
+  "type" : "subscription.list",
+  "code" : 10102,
+  "message" : "enabled 只允许 0/1: 2",
+  "error" : null
+}, {
   "type" : "delivery.list",
   "code" : 0,
   "message" : "操作成功",
@@ -281,7 +311,7 @@
 }, {
   "type" : "delivery.list",
   "code" : 10102,
-  "message" : "status 只允许 DEAD/DELIVERED/DISPATCHED/PENDING: WEIRD",
+  "message" : "status 只允许 DEAD/DELIVERED/DISPATCHED/PENDING/SKIPPED: WEIRD",
   "error" : null
 }, {
   "type" : "delivery.requeue_dead",
@@ -298,6 +328,39 @@
   "code" : 10102,
   "message" : "delivery_id 必须是数字: abc",
   "error" : null
+}, {
+  "type" : "delivery.skip",
+  "code" : 10605,
+  "message" : "投递行不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "delivery.skip",
+  "code" : 10102,
+  "message" : "delivery_id 必须是数字: abc",
+  "error" : null
+}, {
+  "type" : "delivery.skip",
+  "code" : 10101,
+  "message" : "delivery_id 必填",
+  "error" : [ {
+    "field" : "delivery_id",
+    "code" : "PARAM_MISSING",
+    "message" : "delivery_id 必填"
+  } ]
+}, {
+  "type" : "delivery.skip_pending",
+  "code" : 10605,
+  "message" : "订阅不存在或已软删: 999999999",
+  "error" : null
+}, {
+  "type" : "delivery.skip_pending",
+  "code" : 10101,
+  "message" : "subscription_id 必填",
+  "error" : [ {
+    "field" : "subscription_id",
+    "code" : "PARAM_MISSING",
+    "message" : "subscription_id 必填"
+  } ]
 }, {
   "type" : "message.list",
   "code" : 10101,
@@ -353,6 +416,16 @@
   "code" : 10102,
   "message" : "参数 [is_group] 类型不匹配，需要类型: Boolean",
   "error" : null
+}, {
+  "type" : "chat.list",
+  "code" : 10102,
+  "message" : "keyword 最多 64 个字符",
+  "error" : [ {
+    "field" : "keyword",
+    "code" : "FORMAT_INVALID",
+    "message" : "keyword 最多 64 个字符",
+    "rejectedValue" : 65
+  } ]
 }, {
   "type" : "message.list",
   "code" : 10102,

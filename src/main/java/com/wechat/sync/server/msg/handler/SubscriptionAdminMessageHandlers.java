@@ -9,18 +9,23 @@ import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.Subscription
 import com.wechat.sync.server.subscription.dto.SubscriptionRequests.ConsumerCreateRequest;
 import com.wechat.sync.server.subscription.dto.SubscriptionRequests.SubscriptionCreateRequest;
 import com.wechat.sync.server.subscription.dto.SubscriptionRequests.SubscriptionCreateVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionRequests.SubscriptionPreviewRequest;
 import com.wechat.sync.server.subscription.dto.SubscriptionRequests.SubscriptionUpdateRequest;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
 import com.wechat.sync.server.subscription.service.ConsumerService;
 import com.wechat.sync.server.subscription.service.DeliveryService;
+import com.wechat.sync.server.subscription.service.SubscriptionPreviewService;
 import com.wechat.sync.server.subscription.service.SubscriptionService;
 import com.wechat.sync.server.subscription.support.SubPathIds;
+import fun.commons.framework4j.api.ApiCode;
+import fun.commons.framework4j.web.ApiException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * admin 的消费者 / 订阅 / 投递管理（MESSAGE_API_DESIGN §5.3 #27–#37，SUBSCRIPTION_DESIGN §2 / §4 / §7）：
- * 消费者与订阅 CRUD、投递列表（死信视图）、DLQ 救济（requeue_dead / redeliver）。
+ * admin 的消费者 / 订阅 / 投递管理（MESSAGE_API_DESIGN §5.3 #27–#37、#50，SUBSCRIPTION_DESIGN §2 / §4 / §7）：
+ * 消费者与订阅 CRUD、订阅条件命中预览（{@code subscription.preview}，v1.2.0）、投递列表（死信视图）、
+ * DLQ 救济（requeue_dead / redeliver）。
  *
  * <p>明文凭据只在 {@code consumer.create} 的回执出现一次，列表 / 详情 VO 无任何凭据明文或哈希。
  * 救济操作由服务层把行自带的 consumer_id 回填给状态机做归属校验（admin 可信，校验保留以复用同一路径）。
@@ -35,6 +40,7 @@ public class SubscriptionAdminMessageHandlers implements MessageHandlerRegistry.
 
     private final ConsumerService consumerService;
     private final SubscriptionService subscriptionService;
+    private final SubscriptionPreviewService previewService;
     private final DeliveryService deliveryService;
     private final MessageCodec codec;
 
@@ -67,11 +73,11 @@ public class SubscriptionAdminMessageHandlers implements MessageHandlerRegistry.
             SubscriptionUpdateRequest bound = codec.bindOptionalUnvalidated(
                     HandlerSupport.without(data, "subscription_id"), SubscriptionUpdateRequest.class);
             SubscriptionUpdateRequest request = bound == null
-                    ? new SubscriptionUpdateRequest(null, null, null, null, null, null) : bound;
+                    ? new SubscriptionUpdateRequest(null, null, null, null, null, null, null, null, null) : bound;
             return SubscriptionVO.from(subscriptionService.update(subscriptionId,
-                    new SubscriptionService.UpdateCommand(request.enabled(), request.webhookUrl(),
-                            request.orderMode(), request.visibleSeconds(), request.maxAttempts(),
-                            request.backoffBaseSeconds())));
+                    new SubscriptionService.UpdateCommand(request.name(), request.filter(), request.deliveryMode(),
+                            request.enabled(), request.webhookUrl(), request.orderMode(), request.visibleSeconds(),
+                            request.maxAttempts(), request.backoffBaseSeconds())));
         });
         binding.on(MessageType.SUBSCRIPTION_DELETE, (principal, data) -> {
             subscriptionService.delete(id(data, "subscription_id"));
@@ -82,21 +88,38 @@ public class SubscriptionAdminMessageHandlers implements MessageHandlerRegistry.
         binding.on(MessageType.SUBSCRIPTION_LIST, (principal, data) -> {
             String consumerFilter = data.text("consumer_id");
             Integer enabled = data.optionalInt("enabled");
+            if (enabled != null && enabled != 0 && enabled != 1) {
+                // 与 subscription.update 的 enabled 同一口径：只认 0 / 1（别的值过滤出来恒为空，等于静默失效）
+                throw new ApiException(ApiCode.PARAM_FORMAT_ERROR, "enabled 只允许 0/1: " + enabled);
+            }
             long page = data.longOr("page", 1);
             long pageSize = data.longOr("page_size", 20);
             PageVO<WxSubscriptionEntity> result = subscriptionService.list(
-                    SubPathIds.parseOptional(consumerFilter, "consumer_id"), page, pageSize);
+                    SubPathIds.parseOptional(consumerFilter, "consumer_id"), enabled, data.text("account"), page, pageSize);
             return PageVO.map(result.list(), result.total(), result.page(), result.pageSize(), SubscriptionVO::from);
+        });
+        // 命中预览（v1.2.0）：一份还没保存的条件现在命中哪些会话。filter 缺失 = {}（全部会话）；
+        // 非法条件照 10604 报出来——表单当场看见，不用等保存
+        binding.on(MessageType.SUBSCRIPTION_PREVIEW, (principal, data) -> {
+            SubscriptionPreviewRequest request = codec.bindOptionalUnvalidated(
+                    data.node(), SubscriptionPreviewRequest.class);
+            return previewService.preview(request == null ? null : request.filter());
         });
 
         // ------------------------------------------------------------ 投递（§4 视图与救济）
         binding.on(MessageType.DELIVERY_LIST, (principal, data) -> deliveryService.listDeliveries(
-                id(data, "subscription_id"), data.text("status"),
-                data.longOr("page", 1), data.longOr("page_size", 20)));
+                data.optionalLong("subscription_id"), data.optionalLong("consumer_id"), data.text("status"),
+                data.text("account"), data.longOr("page", 1), data.longOr("page_size", 20)));
         binding.on(MessageType.DELIVERY_REQUEUE_DEAD, (principal, data) -> HandlerSupport.single("requeued",
                 deliveryService.requeueDeadAsAdmin(id(data, "subscription_id"))));
         binding.on(MessageType.DELIVERY_REDELIVER, (principal, data) -> HandlerSupport.single("delivery_id",
                 deliveryService.redeliverAsAdmin(id(data, "delivery_id"))));
+        binding.on(MessageType.DELIVERY_SKIP, (principal, data) -> HandlerSupport.single("delivery_id",
+                deliveryService.skipAsAdmin(id(data, "delivery_id"))));
+        binding.on(MessageType.DELIVERY_SKIP_PENDING, (principal, data) -> HandlerSupport.single("skipped",
+                deliveryService.skipAllPendingAsAdmin(id(data, "subscription_id"))));
+        binding.on(MessageType.DELIVERY_STATS, (principal, data) -> deliveryService.stats(
+                data.optionalLong("consumer_id"), data.optionalLong("subscription_id"), data.text("account")));
     }
 
     /** 原路径参数：缺失 → 10101；非数字 → 10102（{@link SubPathIds} 的文案）。 */

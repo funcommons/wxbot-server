@@ -254,6 +254,7 @@ function reset() {
       :title="title || tt('theme.title')"
       direction="rtl"
       :size="380"
+      :padded="false"
     >
       <div class="fc-theme-switcher fc-theme-switcher--drawer">
         <section class="fc-ts-section">

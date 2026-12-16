@@ -157,6 +157,26 @@ public class TaskService {
      *
      * @throws ApiException 10300 token↔account 不一致；10102 task_types 含未知类型
      */
+    /**
+     * 每个外部 task 拉取请求只记一次活性（含空拉取）。长轮询内部的复取不经过这里，避免每 500ms 一次 UPDATE。
+     * 无过滤用空串，和 NULL=从未观察严格区分；refresh token 不经过此入口。
+     */
+    @Transactional
+    public void observeTaskPoll(String account, List<String> taskTypes) {
+        accountBinding.checkBound(account);
+        validateTaskTypes(taskTypes);
+        String observedTypes = taskTypes == null || taskTypes.isEmpty() ? ""
+                : String.join(",", taskTypes.stream().distinct().sorted().toList());
+        OffsetDateTime observedAt = OffsetDateTime.now();
+        LambdaUpdateWrapper<WxAccountEntity> runtime = new LambdaUpdateWrapper<WxAccountEntity>()
+                .eq(WxAccountEntity::getAccount, account)
+                .eq(WxAccountEntity::getIsDeleted, 0)
+                .set(WxAccountEntity::getLastSeenAt, observedAt)
+                .set(WxAccountEntity::getLastTaskPollAt, observedAt)
+                .set(WxAccountEntity::getLastTaskPollTypes, observedTypes);
+        accountMapper.update(null, runtime);   // 账号恰在此刻注销：不改变既有任务归属/认领口径
+    }
+
     @Transactional
     public List<TaskClaimVO> claim(String account, Integer maxTasks, List<String> taskTypes) {
         accountBinding.checkBound(account);
@@ -166,6 +186,14 @@ public class TaskService {
         String csv = (taskTypes == null || taskTypes.isEmpty()) ? null : String.join(",", taskTypes);
         List<WxTaskEntity> claimed = taskMapper.claimTasks(account, n, taskLeaseSeconds, csv);
         OffsetDateTime startedAt = OffsetDateTime.now();
+        // 拉取活性在 MessagePullService 的外部门户只记一次；这里仅在真正领到任务时补领取时刻。
+        if (!claimed.isEmpty()) {
+            LambdaUpdateWrapper<WxAccountEntity> runtime = new LambdaUpdateWrapper<WxAccountEntity>()
+                    .eq(WxAccountEntity::getAccount, account)
+                    .eq(WxAccountEntity::getIsDeleted, 0)
+                    .set(WxAccountEntity::getLastTaskClaimAt, startedAt);
+            accountMapper.update(null, runtime);
+        }
         for (WxTaskEntity task : claimed) {
             WxTaskRunEntity run = new WxTaskRunEntity();
             run.setTaskId(task.getId());

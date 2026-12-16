@@ -239,6 +239,13 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
      * keyword 里的 {@code %} / {@code _} 当通配符 → 补扫命中集宽于钩子命中集（同一条消息在两条
      * 路径上口径不一致）。{@code position(...)} 逐字节等价于 {@code contains}，且 NULL body 两边
      * 同落 NULL（不命中），语义完全一致。
+     *
+     * <p><b>带会话范围条件的订阅不归这条语句管</b>（v1.2.0）：{@code groups} / {@code contacts} 里有按名称 /
+     * 备注的通配条件，要对着会话名称目录在内存里判（{@code SubscriptionFilter.Parsed}），SQL 里没有同一份语义。
+     * 这类订阅走 {@link #selectScopeBackstopCandidates} → Java 判范围 → {@link #enqueueBatchReturning}
+     * （{@code SubscriptionBackstopService}）。范围三键之间是「或」，所以凡是带了 groups / contacts 的订阅
+     * 在这里整颗跳过——它的 {@code chats} 也到那边和另两键一起判。「有没有这两个键」写成 {@code -> IS (NOT) NULL}：
+     * {@code ?|} 里的问号在 MyBatis 文本里是参数占位符。
      */
     @Update("""
             INSERT INTO wx_subscription_delivery
@@ -262,26 +269,53 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
                        AND r.account = ANY(ARRAY(SELECT jsonb_array_elements_text(s.filter->'accounts'))))
                )
              WHERE s.enabled = 1 AND s.is_deleted = 0
+               AND s.filter->'groups' IS NULL AND s.filter->'contacts' IS NULL
             ON CONFLICT (subscription_id, message_id) DO NOTHING
             """)
     int backstopEnqueue(@Param("cursorHighWater") long cursorHighWater,
                         @Param("windowSeconds") int windowSeconds);
 
     /**
+     * 补扫第二段（v1.2.0）的候选集：带 {@code groups} / {@code contacts} 的订阅 × 高水位之后、窗口内的新消息。
+     * 除会话范围以外的各键都在这里由 SQL 判掉（与 {@link #backstopEnqueue} 逐条同款）；{@code chats} 与另两键
+     * 是「或」，不在这里判，留给 Java 一起判。返回行带 {@code chat_username} 与订阅的 {@code filter} 文本，
+     * 由 {@code SubscriptionBackstopService} 对着快照里的会话名称目录判范围，命中的再批量入队
+     * （{@link #enqueueBatchReturning}，同样 ON CONFLICT 无害）。窗口内这类消息通常为零到几十条，不接 LIMIT。
+     */
+    @Select("""
+            SELECT s.id              AS subscription_id,
+                   s.consumer_id,
+                   m.id              AS message_id,
+                   s.max_attempts,
+                   s.visible_seconds AS lease_seconds,
+                   m.chat_username,
+                   s.filter::text    AS filter_json
+              FROM wx_subscription s
+              JOIN wx_message m
+                ON m.id > #{cursorHighWater}
+               AND m.created_at > now() - (#{windowSeconds} * interval '1 second')
+               AND (s.filter->'senders'    IS NULL OR m.sender_username
+                    = ANY(ARRAY(SELECT jsonb_array_elements_text(s.filter->'senders'))))
+               AND (s.filter->'type_codes' IS NULL OR m.type_code
+                    = ANY(ARRAY(SELECT jsonb_array_elements_text(s.filter->'type_codes'))))
+               AND (s.filter->>'keyword'   IS NULL OR position((s.filter->>'keyword') in m.body) > 0)
+               AND (COALESCE((s.filter->>'include_revoked')::boolean, true) OR m.is_revoked = false)
+               AND (s.filter->'accounts'   IS NULL OR EXISTS (
+                        SELECT 1 FROM wx_message_source_rel r
+                         WHERE r.message_id = m.id
+                           AND r.account = ANY(ARRAY(SELECT jsonb_array_elements_text(s.filter->'accounts'))))
+               )
+             WHERE s.enabled = 1 AND s.is_deleted = 0
+               AND (s.filter->'groups' IS NOT NULL OR s.filter->'contacts' IS NOT NULL)
+            """)
+    List<ScopeBackstopRow> selectScopeBackstopCandidates(@Param("cursorHighWater") long cursorHighWater,
+                                                         @Param("windowSeconds") int windowSeconds);
+
+    /**
      * DELIVERED 保留期批量清理（§8，调度 60s 一轮 DELETE ≤ cap）：子查询 LIMIT 语义
      * （PG 无 DELETE 直 LIMIT），按 created_at 升序（idx_wx_sub_dlv_cleanup 部分索引精确覆盖）。
      * 返回删除行数。DEAD/终态审计行**不在清理范围**（只删 DELIVERED）。
      */
-    @Update("""
-            DELETE FROM wx_subscription_delivery
-             WHERE id IN (SELECT id FROM wx_subscription_delivery
-                           WHERE status = 'DELIVERED' AND created_at < #{before}
-                           ORDER BY created_at
-                           LIMIT #{cap})
-            """)
-    int cleanupDelivered(@Param("before") OffsetDateTime before,
-                         @Param("cap") int cap);
-
     /**
      * 触发钩子批量入队的语句体（不含 {@code </script>} 收尾，供下面两个方法各接各的尾巴）：
      * {@code ON CONFLICT (subscription_id, message_id) DO NOTHING}——与兜底补扫 / 并发触发 / 人工补数
@@ -346,15 +380,140 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
     int requeueDeadRows(@Param("subscriptionId") long subscriptionId);
 
     /**
-     * 误投重投（§4 v1.1 救济）：DELIVERED → PENDING（attempts <b>续算不清零</b>、立即到期）——
-     * 覆盖「服务端已标成功但消费方声称未收到」的对账场景。仅 DELIVERED 可 redeliver
-     * （其它状态 10402，服务层判定）；终态 lease_id 清空（同上口径）。
+     * 跳过（§4 v1.2.1 队列丢弃，类 MQ 的 discard）：PENDING → SKIPPED（终态，不再投递）。
+     * 只动队列里的投递行，原消息（wx_message）不动——订阅表存的是「投递意图」，不是数据本体。
+     * 仅 PENDING 可跳（DISPATCHED 在飞、终态已是历史）→ 0 行命中由服务层按当前态定性 10402；
+     * error 落 {@code skipped by admin} 供审计，response_code 清空；next_attempt_at 列 NOT NULL，保留原值
+     * （终态不再被调度读取）。
      */
     @Update("""
             UPDATE wx_subscription_delivery
-               SET status = 'PENDING', lease_id = NULL, lease_until = NULL,
-                   next_attempt_at = now(), delivered_at = NULL, updated_at = now()
-             WHERE id = #{id} AND status = 'DELIVERED'
+               SET status = 'SKIPPED', lease_id = NULL, lease_until = NULL,
+                   response_code = NULL, error = 'skipped by admin', updated_at = now()
+             WHERE id = #{id} AND status = 'PENDING'
+            """)
+    int skipPending(@Param("id") long id);
+
+    /**
+     * 清队（§4 v1.2.1，类 MQ 的 purge queue）：整订阅 PENDING → SKIPPED。原消息不动。
+     * 只对 PENDING 生效（在飞 / 终态不动）；返回跳过行数。归属校验在服务层。
+     */
+    @Update("""
+            UPDATE wx_subscription_delivery
+               SET status = 'SKIPPED', lease_id = NULL, lease_until = NULL,
+                   response_code = NULL, error = 'skipped by admin', updated_at = now()
+             WHERE subscription_id = #{subscriptionId} AND status = 'PENDING'
+            """)
+    int skipAllPendingRows(@Param("subscriptionId") long subscriptionId);
+
+    /**
+     * 删除订阅的级联清队（§6.6.8 v1.2.1）：软删订阅时把它的全部 PENDING 一次置 SKIPPED，error 标注
+     * 订阅已删除（与「skipped by admin」区分来源）。行保留（账本只增不删），只是不留永远不会再被
+     * 认领的假积压（认领查询全部带 {@code s.is_deleted = 0}，已删订阅的 PENDING 原本永远停在原地）。
+     * 历史终态行不动。
+     */
+    @Update("""
+            UPDATE wx_subscription_delivery
+               SET status = 'SKIPPED', lease_id = NULL, lease_until = NULL,
+                   response_code = NULL, error = 'subscription deleted', updated_at = now()
+             WHERE subscription_id = #{subscriptionId} AND status = 'PENDING'
+            """)
+    int skipPendingOfDeletedSubscription(@Param("subscriptionId") long subscriptionId);
+
+    /**
+     * 误投重投 / 重订阅（§4 v1.1 救济，v1.2.1 扩到 SKIPPED）：DELIVERED / SKIPPED → PENDING
+     * （attempts <b>续算不清零</b>、立即到期、error 清空）——DELIVERED 覆盖「服务端已标成功但
+     * 消费方声称未收到」的对账场景，SKIPPED 覆盖「跳过错了要重新入队」。DEAD 走 requeue_dead
+     * （attempts 清零重算）；PENDING/DISPATCHED 10402（服务层判定）；终态 lease_id 清空（同上口径）。
+     */
+    @Update("""
+            UPDATE wx_subscription_delivery
+               SET status = 'PENDING', lease_id = NULL, lease_until = NULL, next_attempt_at = now(),
+                   delivered_at = NULL, error = NULL, updated_at = now()
+             WHERE id = #{id} AND status IN ('DELIVERED', 'SKIPPED')
             """)
     int redeliver(@Param("id") long id);
+
+    /**
+     * 保留期清理（§7）：终态行过保留期后删除。v1.2.1 起 SKIPPED 与 DELIVERED 同口径——都是
+     * 已经定案的终态历史，超期即清。
+     */
+    @Update("""
+            DELETE FROM wx_subscription_delivery
+             WHERE id IN (SELECT id FROM wx_subscription_delivery
+                           WHERE status IN ('DELIVERED', 'SKIPPED') AND created_at < #{before}
+                           ORDER BY created_at
+                           LIMIT #{cap})
+            """)
+    int cleanupDelivered(@Param("before") OffsetDateTime before,
+                         @Param("cap") int cap);
+
+    /**
+     * 队列积压统计 · 按订阅分组的计数（§4 v1.2.1 队列监控）：全部未软删订阅各一行（含 0 投递的，
+     * LEFT JOIN 补零），按 PENDING 降序——积压最多的订阅排最前。filters 全部可选（null = 不过滤）。
+     * 结果映射 {@link DeliveryStatsRow}（列别名即字段名，驼峰直配）。
+     */
+    @Select("""
+            <script>
+            SELECT s.id            AS subscriptionId,
+                   s.name          AS name,
+                   s.enabled       AS enabled,
+                   s.delivery_mode AS deliveryMode,
+                   s.consumer_id   AS consumerId,
+                   c.name          AS consumerName,
+                   count(d.id) FILTER (WHERE d.status = 'PENDING')    AS pending,
+                   count(d.id) FILTER (WHERE d.status = 'DISPATCHED') AS dispatched,
+                   count(d.id) FILTER (WHERE d.status = 'DELIVERED')  AS delivered,
+                   count(d.id) FILTER (WHERE d.status = 'DEAD')       AS dead,
+                   count(d.id) FILTER (WHERE d.status = 'SKIPPED')    AS skipped,
+                   max(d.delivered_at) FILTER (WHERE d.status = 'DELIVERED') AS lastDeliveryAt
+            FROM wx_subscription s
+            LEFT JOIN wx_consumer c ON c.id = s.consumer_id AND c.is_deleted = 0
+            LEFT JOIN wx_subscription_delivery d ON d.subscription_id = s.id
+            <if test="account != null">
+              AND EXISTS (SELECT 1 FROM wx_message_source_rel sr
+                           WHERE sr.message_id = d.message_id AND sr.account = #{account})
+            </if>
+            WHERE s.is_deleted = 0
+              AND (#{consumerId,jdbcType=BIGINT} IS NULL OR s.consumer_id = #{consumerId,jdbcType=BIGINT})
+              AND (#{subscriptionId,jdbcType=BIGINT} IS NULL OR s.id = #{subscriptionId,jdbcType=BIGINT})
+            <if test="account != null">
+              AND (s.filter->'accounts' IS NULL OR jsonb_exists(s.filter->'accounts', #{account}))
+            </if>
+            GROUP BY s.id, s.name, s.enabled, s.delivery_mode, s.consumer_id, c.name
+            ORDER BY (count(d.id) FILTER (WHERE d.status = 'PENDING')) DESC, s.id DESC
+            LIMIT 500
+            </script>
+            """)
+    List<DeliveryStatsRow> selectStatsRows(@Param("consumerId") Long consumerId,
+                                           @Param("subscriptionId") Long subscriptionId,
+                                           @Param("account") String account);
+
+    /**
+     * 队列积压统计 · 总计一行（filters 同 {@link #selectStatsRows}；空表也返回一行全 0）。
+     * 与按订阅行共用「未删除 + 对该账号生效 + 消息具有该账号来源」口径，不能出现总计有、明细消失。
+     * oldestPendingAt = 最老的 PENDING 行的入队时间（积压「堵了多久」的口径）。
+     */
+    @Select("""
+            <script>
+            SELECT count(*) FILTER (WHERE d.status = 'PENDING')    AS pending,
+                   count(*) FILTER (WHERE d.status = 'DISPATCHED') AS dispatched,
+                   count(*) FILTER (WHERE d.status = 'DELIVERED')  AS delivered,
+                   count(*) FILTER (WHERE d.status = 'DEAD')       AS dead,
+                   count(*) FILTER (WHERE d.status = 'SKIPPED')    AS skipped,
+                   min(d.created_at) FILTER (WHERE d.status = 'PENDING') AS oldestPendingAt
+            FROM wx_subscription_delivery d
+            JOIN wx_subscription s ON s.id = d.subscription_id AND s.is_deleted = 0
+            WHERE (#{consumerId,jdbcType=BIGINT} IS NULL OR s.consumer_id = #{consumerId,jdbcType=BIGINT})
+              AND (#{subscriptionId,jdbcType=BIGINT} IS NULL OR s.id = #{subscriptionId,jdbcType=BIGINT})
+            <if test="account != null">
+              AND EXISTS (SELECT 1 FROM wx_message_source_rel sr
+                           WHERE sr.message_id = d.message_id AND sr.account = #{account})
+              AND (s.filter->'accounts' IS NULL OR jsonb_exists(s.filter->'accounts', #{account}))
+            </if>
+            </script>
+            """)
+    DeliveryStatsTotalsRow selectStatsTotals(@Param("consumerId") Long consumerId,
+                                             @Param("subscriptionId") Long subscriptionId,
+                                             @Param("account") String account);
 }

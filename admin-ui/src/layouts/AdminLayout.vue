@@ -76,7 +76,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { SwitchButton, Brush, DataLine, Connection, Share, Key, List, ChatDotRound, Message, User } from '@element-plus/icons-vue'
+import { SwitchButton, Brush, DataLine, Connection, Share, Key, List, ChatDotRound, Message, User, Tickets } from '@element-plus/icons-vue'
 import {
   FcSidebar, FcSidebarNav, FcSidebarToggle, FcHeader, FcMain, FcDrawer,
   FcTag, FcButton, FcThemeSwitcher, FcStatusBadge, FcConfirm, type NavItem,
@@ -103,6 +103,7 @@ const navItems = computed<NavItem[]>(() => [
   { index: '/dashboard', label: t('nav.dashboard'), icon: DataLine },
   { index: '/chats', label: t('nav.chats'), icon: ChatDotRound },
   { index: '/subscriptions', label: t('nav.subscriptions'), icon: Share },
+  { index: '/records', label: t('nav.records'), icon: Tickets },
   { index: '/consumers', label: t('nav.consumers'), icon: Connection },
   { index: '/tokens', label: t('nav.tokens'), icon: Key },
   { index: '/tasks', label: t('nav.tasks'), icon: List },

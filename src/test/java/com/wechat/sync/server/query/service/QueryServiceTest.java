@@ -131,6 +131,29 @@ class QueryServiceTest {
                 any(), any(), any(), any(), anyInt());
     }
 
+    /** 来源账号过滤：首页用账号范围内的存在性计数，cursor 页两种 count 都不重复。 */
+    @Test
+    void messagesAccountFilterUsesScopedCountOnlyOnTheFirstPage() {
+        given(messageQueryMapper.countByChatAndAccount(CHAT, "wxid_a")).willReturn(1L);
+        pageReturns(List.of());
+
+        service.messages(CHAT, "  wxid_a  ", null, null, null, null, null, null);
+        service.messages(CHAT, "wxid_a", null, null, null, null,
+                CursorCodec.encode(T0_MILLIS, 42L), null);
+
+        verify(messageQueryMapper, times(1)).countByChatAndAccount(CHAT, "wxid_a");
+        verify(messageQueryMapper, never()).countByChat(anyString());
+        verify(messageQueryMapper).pageMessages(eq(CHAT), isNull(), isNull(), eq("wxid_a"), isNull(),
+                isNull(), isNull(), isNull(), isNull(), eq(21));
+        verify(messageQueryMapper).pageMessages(eq(CHAT), isNull(), isNull(), eq("wxid_a"), isNull(),
+                isNull(), isNull(), eq(T0), eq(42L), eq(21));
+
+        given(messageQueryMapper.countByChatAndAccount(CHAT, "wxid_a")).willReturn(0L);
+        bizError(() -> service.messages(CHAT, "wxid_a", null, null, null, null, null, null), 10400, null);
+        verify(messageQueryMapper, times(2)).pageMessages(any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), anyInt());
+    }
+
     /** 翻页：cursor 解码成 (cursor_time, cursor_id) 两个标量 @Param 透传、不再花 count、过滤槽位不串位。 */
     @Test
     void nextPageDecodesCursorIntoScalarsSkipsCountAndKeepsFilterSlots() {
@@ -269,10 +292,10 @@ class QueryServiceTest {
     @Test
     @SuppressWarnings("unchecked")
     void offsetEndpointsClampPageAndSizeAndForwardFilters() {
-        given(messageQueryMapper.pageChats(isNull(), isNull(), eq(20L), eq(0L))).willReturn(List.of());
-        given(messageQueryMapper.countChats(isNull(), isNull())).willReturn(0L);
-        given(messageQueryMapper.pageChats("wxid_a", Boolean.TRUE, 200L, 400L)).willReturn(List.of());
-        given(messageQueryMapper.countChats("wxid_a", Boolean.TRUE)).willReturn(0L);
+        given(messageQueryMapper.pageChats(isNull(), isNull(), isNull(), eq(20L), eq(0L))).willReturn(List.of());
+        given(messageQueryMapper.countChats(isNull(), isNull(), isNull())).willReturn(0L);
+        given(messageQueryMapper.pageChats(eq("wxid_a"), eq(Boolean.TRUE), isNull(), eq(200L), eq(400L))).willReturn(List.of());
+        given(messageQueryMapper.countChats(eq("wxid_a"), eq(Boolean.TRUE), isNull())).willReturn(0L);
         given(contactMapper.selectPage(any(), any())).willReturn(new Page<>(1, 20));
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 0, 0);
@@ -284,10 +307,10 @@ class QueryServiceTest {
         assertThat(capped.pageSize()).isEqualTo(200);
 
         // 钳制后的页码 / 页大小换算成 LIMIT / OFFSET（第 3 页 × 200 = 偏移 400），账号与类型过滤原样下发
-        verify(messageQueryMapper).pageChats(isNull(), isNull(), eq(20L), eq(0L));
-        verify(messageQueryMapper).pageChats("wxid_a", Boolean.TRUE, 200L, 400L);
+        verify(messageQueryMapper).pageChats(isNull(), isNull(), isNull(), eq(20L), eq(0L));
+        verify(messageQueryMapper).pageChats(eq("wxid_a"), eq(Boolean.TRUE), isNull(), eq(200L), eq(400L));
         // 空页不发摘要查询（当页无会话可回填）
-        verify(messageQueryMapper, never()).lastMessagesByChats(any(), any());
+        verify(messageQueryMapper, never()).lastMessagesByChats(any());
 
         PageVO<QueryVOs.ContactVO> contacts = service.contacts("wxid_a", "wxid_b", 0, 0);
         assertThat(contacts.page()).isEqualTo(1);
@@ -398,6 +421,23 @@ class QueryServiceTest {
         return e;
     }
 
+    /**
+     * chat.list 的 keyword（v1.2.0，订阅表单「选择会话」按名字找会话）：裁剪后包成 {@code %kw%} 下发（通配符转义），
+     * 总数查询带同一个模式；超长 10102 field=keyword、不碰库。不带关键字时下发 null 模式（见上面各用例的 isNull()）。
+     */
+    @Test
+    void chatsKeywordIsTrimmedEscapedAndForwardedAsTheSamePattern() {
+        given(messageQueryMapper.pageChats(isNull(), isNull(), eq("%群\\_A 100%"), eq(20L), eq(0L)))
+                .willReturn(List.of());
+        given(messageQueryMapper.countChats(isNull(), isNull(), eq("%群\\_A 100%"))).willReturn(3L);
+
+        PageVO<QueryVOs.ChatVO> found = service.chats(null, null, "  群_A 100 ", 1, 20);
+
+        assertThat(found.total()).as("空页时按同一个模式另数一次").isEqualTo(3);
+        bizError(() -> service.chats(null, null, "k".repeat(65), 1, 20), 10102, "keyword");
+        bizError(() -> service.chats(null, null, "   ", 1001, 20), 10102, "page");   // 空白 = 没给关键字
+    }
+
     /** 禁深 offset：page>1000 → 10102 field=page（PG 大 OFFSET 是逐行丢弃的顺序扫描，宁拒不给慢查询开口子）。 */
     @Test
     void offsetEndpointsRejectPageBeyondCeilingWithoutTouchingDb() {
@@ -469,10 +509,10 @@ class QueryServiceTest {
     void chatsAttachLatestMessagePerChatAndLeaveOnesWithoutMessagesNull() {
         WxMessageQueryMapper.ChatListRow first = chatRow(1L, "wxid_a", "wxid_room@chatroom");
         first.setTotal(2L);
-        given(messageQueryMapper.pageChats(isNull(), isNull(), eq(20L), eq(0L)))
+        given(messageQueryMapper.pageChats(isNull(), isNull(), isNull(), eq(20L), eq(0L)))
                 .willReturn(List.of(first, chatRow(2L, "wxid_a", "wxid_ghost")));
-        given(messageQueryMapper.lastMessagesByChats(any(), isNull()))
-                .willReturn(List.of(last("wxid_room@chatroom", "wxid_a", "1", "hi")));
+        given(messageQueryMapper.lastMessagesByChats(any()))
+                .willReturn(List.of(last("wxid_a", "wxid_room@chatroom", "wxid_a", "1", "hi")));
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
 
@@ -482,9 +522,11 @@ class QueryServiceTest {
         assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastSenderUsername).containsExactly("wxid_a", null);
         assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastTypeCode).containsExactly("1", null);
         assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastBody).containsExactly("hi", null);
-        verify(messageQueryMapper).lastMessagesByChats(List.of("wxid_room@chatroom", "wxid_ghost"), null);
+        verify(messageQueryMapper).lastMessagesByChats(List.of(
+                new WxMessageQueryMapper.ChatScope("wxid_a", "wxid_room@chatroom"),
+                new WxMessageQueryMapper.ChatScope("wxid_a", "wxid_ghost")));
         // 页内有行：总数取行上带的窗口计数，不再单独数一遍
-        verify(messageQueryMapper, never()).countChats(any(), any());
+        verify(messageQueryMapper, never()).countChats(any(), any(), any());
     }
 
     /** 在册会话行原样出行：id / 账号 / 名称 / 未读数 / 更新时间照旧，最近时间与条数取行上的值（合并规则在 SQL 里）。 */
@@ -497,7 +539,7 @@ class QueryServiceTest {
         row.setMessageCount(40L);
         row.setLastMessageAt(T0.plusHours(1));
         row.setUpdatedAt(T0);
-        given(messageQueryMapper.pageChats(null, null, 20L, 0L)).willReturn(List.of(row));
+        given(messageQueryMapper.pageChats(null, null, null, 20L, 0L)).willReturn(List.of(row));
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
 
@@ -521,9 +563,9 @@ class QueryServiceTest {
         synth.setMessageCount(3L);
         synth.setLastMessageAt(T0);
         synth.setUpdatedAt(T0);
-        given(messageQueryMapper.pageChats("wxid_acc", null, 20L, 0L)).willReturn(List.of(synth));
-        given(messageQueryMapper.lastMessagesByChats(List.of(CHAT), "wxid_acc"))
-                .willReturn(List.of(last(CHAT, "wxid_a", "3", "<msg/>")));
+        given(messageQueryMapper.pageChats("wxid_acc", null, null, 20L, 0L)).willReturn(List.of(synth));
+        given(messageQueryMapper.lastMessagesByChats(List.of(new WxMessageQueryMapper.ChatScope("wxid_acc", CHAT))))
+                .willReturn(List.of(last("wxid_acc", CHAT, "wxid_a", "3", "<msg/>")));
 
         PageVO<QueryVOs.ChatVO> chats = service.chats("wxid_acc", null, 1, 20);
 
@@ -544,36 +586,31 @@ class QueryServiceTest {
         assertThat(c.lastBody()).isEqualTo("<msg/>");
     }
 
-    /**
-     * 「全部账号」下由消息合成的行自己不带账号：最新一条消息只来自一个账号 → 它就是归属账号
-     * （管理台据此决定以谁的身份发消息）；来自多个账号 / 查不到来源 → 留空，不替人猜。
-     */
+    /** 「全部账号」下同名会话按账号各占一行；摘要也按账号回填，不能拿另一账号的最新消息。 */
     @Test
-    void chatsWithoutAccountInferItFromTheLatestMessagesSoleSource() {
-        WxMessageQueryMapper.ChatListRow one = chatRow(null, null, "c_one");
-        one.setTotal(3L);
-        given(messageQueryMapper.pageChats(isNull(), isNull(), eq(20L), eq(0L)))
-                .willReturn(List.of(one, chatRow(null, null, "c_two"), chatRow(null, null, "c_none")));
-        given(messageQueryMapper.lastMessagesByChats(List.of("c_one", "c_two", "c_none"), null)).willReturn(List.of(
-                last("c_one", "wxid_a", "1", "x", "wxid_a,wxid_a"),
-                last("c_two", "wxid_b", "1", "y", "wxid_a,wxid_b"),
-                last("c_none", "wxid_c", "1", "z", null)));
+    void chatsWithTheSameUsernameKeepAccountIdentityAndSeparateSummaries() {
+        WxMessageQueryMapper.ChatListRow one = chatRow(null, "wxid_a", "c_same");
+        one.setTotal(2L);
+        given(messageQueryMapper.pageChats(isNull(), isNull(), isNull(), eq(20L), eq(0L)))
+                .willReturn(List.of(one, chatRow(null, "wxid_b", "c_same")));
+        given(messageQueryMapper.lastMessagesByChats(List.of(
+                new WxMessageQueryMapper.ChatScope("wxid_a", "c_same"),
+                new WxMessageQueryMapper.ChatScope("wxid_b", "c_same")))).willReturn(List.of(
+                last("wxid_a", "c_same", "wxid_a", "1", "from-a"),
+                last("wxid_b", "c_same", "wxid_b", "1", "from-b")));
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
 
-        assertThat(chats.total()).isEqualTo(3);
-        assertThat(chats.list()).extracting(QueryVOs.ChatVO::username)
-                .containsExactly("c_one", "c_two", "c_none");
-        assertThat(chats.list()).extracting(QueryVOs.ChatVO::account)
-                .as("只来自一个账号的会话才有归属账号").containsExactly("wxid_a", null, null);
-        assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastBody).containsExactly("x", "y", "z");
+        assertThat(chats.total()).isEqualTo(2);
+        assertThat(chats.list()).extracting(QueryVOs.ChatVO::account).containsExactly("wxid_a", "wxid_b");
+        assertThat(chats.list()).extracting(QueryVOs.ChatVO::lastBody).containsExactly("from-a", "from-b");
     }
 
     /** 翻过了末页（页内无行，窗口计数无从取）→ 单独数一次，调用方拿到的仍是真实的总数。 */
     @Test
     void pagePastTheEndCountsSeparatelySoTotalStaysTruthful() {
-        given(messageQueryMapper.pageChats(null, null, 20L, 20L)).willReturn(List.of());
-        given(messageQueryMapper.countChats(null, null)).willReturn(25L);
+        given(messageQueryMapper.pageChats(null, null, null, 20L, 20L)).willReturn(List.of());
+        given(messageQueryMapper.countChats(null, null, null)).willReturn(25L);
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 2, 20);
 
@@ -581,14 +618,14 @@ class QueryServiceTest {
         assertThat(chats.total()).isEqualTo(25L);
         assertThat(chats.page()).isEqualTo(2);
         assertThat(chats.hasMore()).isFalse();
-        verify(messageQueryMapper, never()).lastMessagesByChats(any(), any());
+        verify(messageQueryMapper, never()).lastMessagesByChats(any());
     }
 
     /** 首页就为空：单独数的结果是 0（没有会话行，也没有带消息的会话）。 */
     @Test
     void emptyFirstPageReportsZeroTotal() {
-        given(messageQueryMapper.pageChats(null, null, 20L, 0L)).willReturn(List.of());
-        given(messageQueryMapper.countChats(null, null)).willReturn(0L);
+        given(messageQueryMapper.pageChats(null, null, null, 20L, 0L)).willReturn(List.of());
+        given(messageQueryMapper.countChats(null, null, null)).willReturn(0L);
 
         PageVO<QueryVOs.ChatVO> chats = service.chats(null, null, 1, 20);
 
@@ -823,18 +860,14 @@ class QueryServiceTest {
         return r;
     }
 
-    private static WxMessageQueryMapper.ChatLastRow last(String chat, String sender, String type, String body) {
-        return last(chat, sender, type, body, null);
-    }
-
-    private static WxMessageQueryMapper.ChatLastRow last(String chat, String sender, String type, String body,
-                                                         String accounts) {
+    private static WxMessageQueryMapper.ChatLastRow last(String account, String chat, String sender,
+                                                         String type, String body) {
         WxMessageQueryMapper.ChatLastRow r = new WxMessageQueryMapper.ChatLastRow();
+        r.setAccount(account);
         r.setChatUsername(chat);
         r.setSenderUsername(sender);
         r.setTypeCode(type);
         r.setBody(body);
-        r.setAccounts(accounts);
         return r;
     }
 

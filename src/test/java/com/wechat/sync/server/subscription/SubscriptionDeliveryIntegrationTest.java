@@ -6,6 +6,8 @@ import com.wechat.sync.server.message.entity.WxMessageEntity;
 import com.wechat.sync.server.message.mapper.WxMessageMapper;
 import com.wechat.sync.server.message.service.MessagesIngestService;
 import com.wechat.sync.server.message.dto.MessagesReportRequest;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.ChatPreviewVO;
+import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.SubscriptionPreviewVO;
 import com.wechat.sync.server.subscription.entity.WxConsumerEntity;
 import com.wechat.sync.server.subscription.entity.WxSubDeliveryCursorEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionDeliveryEntity;
@@ -19,10 +21,13 @@ import com.wechat.sync.server.subscription.service.DeliveryVOs;
 import com.wechat.sync.server.subscription.service.SubscriptionBackstopService;
 import com.wechat.sync.server.subscription.service.SubscriptionFilter;
 import com.wechat.sync.server.subscription.service.SubscriptionMatcher;
+import com.wechat.sync.server.subscription.service.SubscriptionPreviewService;
+import com.wechat.sync.server.subscription.service.SubscriptionService;
 import com.wechat.sync.server.subscription.service.SubscriptionTrigger;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import fun.commons.framework4j.ratelimit.config.RateLimitProperties;
+import fun.commons.framework4j.web.ApiException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +64,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 订阅域真库集成测试（直连真实 PG 5433 / Redis 6379，走真实 Mapper + Service，不起 HTTP 容器）。
@@ -69,7 +75,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 保真（真 stub server：三头/HMAC(key=sha256hex(secret))/防重序列化）、失败退避的
  * next_attempt_at 真实区间算术 + DEAD 终态保留 lease_id + 终态重放、sweep 两分支、
  * 补扫窗口缺口锚（P1#1 修后语义：水位只推进到<b>窗口内</b> max(id)）、@Update 承载 INSERT
- * 的 backstopEnqueue 实证、配额 whitelist-paths 的 yml 绑定生效。
+ * 的 {@code backstopEnqueue} 实证、配额 whitelist-paths 的 yml 绑定生效；K 段（v1.2.0）会话范围条件——
+ * 按群名 / 备注通配订阅在触发钩子与补扫第二段两条路径上的命中集、改订阅条件后不刷快照即时生效、命中预览。
  *
  * <p><b>D 用例口径（stub webhook）</b>：dispatcher 的 {@code submit} 管道对 URL 做 SSRF 静态
  * 校验——环回地址必被拦（这是特性不是缺陷），故「经 dispatchOnce 推到真 stub」在单测 JVM 里
@@ -88,7 +95,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 要完全消除竞态须先停掉连同一库的服务端（实测：服务端停止时全量套件 16/16 稳定）。
  *
  * <p><b>数据卫生（最高优先级，先例 TaskDispatchIntegrationTest 口径）</b>：
- * 消费者名 {@code t10it_} 前缀、会话 {@code t10it_*} 前缀、账号 {@code wxid_t10it_*}；
+ * 消费者名 {@code t10it_} 前缀、会话 {@code t10it_*} 前缀、账号 {@code wxid_t10it_*}（关系层的测试行也挂在这些账号下）；
  * wx_sub_delivery_cursor 的 {@code scope='global'} 是<b>共享生产水位</b>——不删行，测试内
  * 直写（绕过 GREATEST 允许回拨——回拨只造成一次性重扫，ON CONFLICT 保护零副作用），
  * {@code @AfterAll} 恢复到 ≥ 全局 max(id)；种子 wx_task_schedule / 真实 wx_account 永不触碰。
@@ -106,6 +113,12 @@ class SubscriptionDeliveryIntegrationTest {
     private static final String CHAT_PULL = CHAT_PREFIX + "pull@chatroom";
     private static final String CHAT_KW = CHAT_PREFIX + "kw@chatroom";
     private static final String CHAT_KW2 = CHAT_PREFIX + "kw2@chatroom";
+    /** K 段：通讯录里有名字的群 / 单聊，和只有消息、不在通讯录里的群 / 单聊 */
+    private static final String ROOM_NAMED = CHAT_PREFIX + "named@chatroom";
+    private static final String ROOM_PLAIN = CHAT_PREFIX + "plain@chatroom";
+    private static final String DIRECT_REMARKED = CHAT_PREFIX + "friend";
+    private static final String DIRECT_PLAIN = CHAT_PREFIX + "stranger";
+    private static final String ACC_OTHER = "wxid_t10it_other";
 
     /**
      * stub webhook 收到的请求（D 用例）。
@@ -122,6 +135,8 @@ class SubscriptionDeliveryIntegrationTest {
     @Autowired private SubscriptionTrigger trigger;
     @Autowired private SubscriptionMatcher matcher;
     @Autowired private SubscriptionBackstopService backstopService;
+    @Autowired private SubscriptionService subscriptionService;
+    @Autowired private SubscriptionPreviewService previewService;
     @Autowired private MessagesIngestService ingestService;
     @Autowired private WxConsumerMapper consumerMapper;
     @Autowired private WxSubscriptionMapper subscriptionMapper;
@@ -587,6 +602,239 @@ class SubscriptionDeliveryIntegrationTest {
                 .isEqualTo(3);
     }
 
+    // ================================================================ K. 会话范围条件（v1.2.0：chats / groups / contacts）
+
+    /**
+     * 名称目录造数用的名字后缀（每次运行不同）：库里有别的探针、别的运行留下的同名群或同备注的联系人时，
+     * 「包邮*」这类条件不该把它们扫进来——断言的是这一份造数的命中集，不是全库。
+     */
+    private static final String NAME_TAG = Long.toString(System.nanoTime() % 1_000_000L);
+
+    /**
+     * 名称目录造数：群「包邮交流群」的名字在联系人表（昵称）、群「另一个群」的名字只在群表、
+     * 单聊「张三 / 张总」在联系人表（昵称 / 备注）——三张表都是目录的来源，各盖一张。全部挂在测试账号名下。
+     */
+    private void seedDirectory() throws SQLException {
+        exec("INSERT INTO wx_contact (account, username, source, nick_name, remark) VALUES "
+                + "('" + ACC + "', '" + ROOM_NAMED + "', 'CONTACT', '包邮交流群" + NAME_TAG + "', NULL),"
+                + "('" + ACC + "', '" + DIRECT_REMARKED + "', 'CONTACT', '张三" + NAME_TAG + "', '张总" + NAME_TAG + "')");
+        exec("INSERT INTO wx_group (account, username, display_name) VALUES "
+                + "('" + ACC + "', '" + ROOM_PLAIN + "', '另一个群" + NAME_TAG + "')");
+    }
+
+    private List<Long> subsOf(long messageId) {
+        return deliveriesOfMessage(messageId).stream()
+                .map(WxSubscriptionDeliveryEntity::getSubscriptionId).toList();
+    }
+
+    /**
+     * 触发钩子上的命中集：一条新消息 × 快照里带会话范围条件的订阅。群聊条件只对群生效、联系人条件只对单聊生效、
+     * 选中的会话与两类条件之间是「或」、范围与其余各键之间是「且」；名字分别取自联系人表与群表；
+     * 不在通讯录里的会话只有按 ID 的条件能命中；带 accounts 时名字只认这些账号名下的。
+     */
+    @Test
+    void scopeConditionsMatchThroughTheIngestHookUsingTheChatNameDirectory() throws SQLException {
+        seedDirectory();
+        long consumerId = consumer("t10it_scope", null, null);
+        long byName = subscription(consumerId, "t10it_sub_scope_name", "{\"groups\":[{\"name\":\"包邮*" + NAME_TAG + "\"}]}", "POLL",
+                null, 60, 8, 30, 1);
+        long byGroupName = subscription(consumerId, "t10it_sub_scope_plain", "{\"groups\":[{\"name\":\"另一个群" + NAME_TAG + "\"}]}",
+                "POLL", null, 60, 8, 30, 1);
+        long byRemark = subscription(consumerId, "t10it_sub_scope_remark", "{\"contacts\":[{\"remark\":\"张总" + NAME_TAG + "\"}]}",
+                "POLL", null, 60, 8, 30, 1);
+        long anyGroup = subscription(consumerId, "t10it_sub_scope_any", "{\"groups\":[{}]}", "POLL", null, 60, 8, 30, 1);
+        long picked = subscription(consumerId, "t10it_sub_scope_pick",
+                "{\"chats\":[\"" + DIRECT_PLAIN + "\",\"" + ROOM_PLAIN + "\"]}", "POLL", null, 60, 8, 30, 1);
+        long narrowed = subscription(consumerId, "t10it_sub_scope_kw", "{\"groups\":[{}],\"keyword\":\"订单\"}", "POLL",
+                null, 60, 8, 30, 1);
+        long otherAccount = subscription(consumerId, "t10it_sub_scope_acct",
+                "{\"accounts\":[\"" + ACC_OTHER + "\"],\"groups\":[{}]}", "POLL", null, 60, 8, 30, 1);
+        matcher.refresh();   // 订阅与名称目录一起进快照
+
+        long inNamed = ingestMessage(ROOM_NAMED, "7714001", "hello there");
+        long inPlain = ingestMessage(ROOM_PLAIN, "7714002", "hello there");
+        long inDirect = ingestMessage(DIRECT_REMARKED, "7714003", "hello there");
+        long inStranger = ingestMessage(DIRECT_PLAIN, "7714004", "hello there");
+        long withKeyword = ingestMessage(ROOM_NAMED, "7714005", "订单来了");
+
+        assertThat(subsOf(inNamed)).as("有名字的群：群名条件 + 任意群聊").containsExactlyInAnyOrder(byName, anyGroup);
+        assertThat(subsOf(inPlain)).as("群名只在群表里的群：照样认；另被精确选中")
+                .containsExactlyInAnyOrder(byGroupName, anyGroup, picked);
+        assertThat(subsOf(inDirect)).as("单聊：备注条件命中；群聊条件对它不生效").containsExactlyInAnyOrder(byRemark);
+        assertThat(subsOf(inStranger)).as("不在通讯录里的单聊：只有精确选中才算").containsExactlyInAnyOrder(picked);
+        assertThat(subsOf(withKeyword)).as("范围之内还要关键字对得上（键之间 AND）")
+                .containsExactlyInAnyOrder(byName, anyGroup, narrowed);
+        assertThat(deliveriesOfMessage(inNamed)).extracting(WxSubscriptionDeliveryEntity::getStatus)
+                .containsOnly("PENDING");
+    }
+
+    /**
+     * 补扫第二段：带会话范围条件的订阅，钩子没入的队（这里订阅建完才启用，钩子快照没赶上它）由补扫按同一份条件补上——
+     * 名称 / 备注对着快照里的名称目录判，按 ID 的条件连不在通讯录里的会话也认，范围之外的键（关键字）SQL 判掉。
+     */
+    @Test
+    void backstopSecondPhaseEnqueuesTheScopeMatchesTheHookDidNotMake() throws SQLException {
+        seedDirectory();
+        long consumerId = consumer("t10it_scope_bs", null, null);
+        long sub = subscription(consumerId, "t10it_sub_scope_bs",
+                "{\"groups\":[{\"name\":\"包邮*" + NAME_TAG + "\"}],\"contacts\":[{\"id\":\"" + DIRECT_PLAIN + "*\"}],\"keyword\":\"needle\"}",
+                "POLL", null, 60, 8, 30, 0);   // enabled=0：钩子不触发，补扫是唯一入队路径
+        long hitRoom = ingestMessage(ROOM_NAMED, "7714101", "needle in named room");
+        long hitDirect = ingestMessage(DIRECT_PLAIN, "7714102", "needle from stranger");
+        long otherRoom = ingestMessage(ROOM_PLAIN, "7714103", "needle in other room");
+        long noKeyword = ingestMessage(ROOM_NAMED, "7714104", "nothing to see");
+        exec("UPDATE wx_subscription SET enabled = 1 WHERE id = " + sub);
+        setGlobalCursor(hitRoom - 1);
+        matcher.refresh();
+
+        int enqueued = backstopService.runBackstop(600);
+
+        assertThat(enqueued).as("第二段入队两行").isGreaterThanOrEqualTo(2);
+        assertThat(subsOf(hitRoom)).as("群名条件命中").containsExactly(sub);
+        assertThat(subsOf(hitDirect)).as("按 ID 的条件：不在通讯录里的会话也认").containsExactly(sub);
+        assertThat(subsOf(otherRoom)).as("名字不对的条件：补扫也不入").isEmpty();
+        assertThat(subsOf(noKeyword)).as("范围之内但关键字不对：SQL 判掉，不进候选").isEmpty();
+        assertThat(deliveriesOfMessage(hitRoom).get(0).getMaxAttempts()).as("入队快照取自订阅行").isEqualTo(8);
+        assertThat(backstopService.runBackstop(600)).as("重放：水位已过窗口，零新行").isZero();
+        assertThat(subsOf(hitRoom)).hasSize(1);
+    }
+
+    /** 改订阅条件：filter / filter_hash / 名称原地换，保存即生效（不手动刷快照，下一条消息就按新条件入队）；不回填、不撤回。 */
+    @Test
+    void editingASubscriptionTakesEffectOnTheNextMessageWithoutWaitingForTheScheduler() throws Exception {
+        seedDirectory();
+        long consumerId = consumer("t10it_scope_edit", null, null);
+        long sub = subscription(consumerId, "t10it_sub_scope_edit", "{\"groups\":[{\"name\":\"还不存在*\"}]}", "POLL",
+                null, 60, 8, 30, 1);
+        matcher.refresh();
+        long before = ingestMessage(ROOM_NAMED, "7714201", "before the edit");
+        assertThat(subsOf(before)).isEmpty();
+
+        Map<String, Object> next = new java.util.LinkedHashMap<>();
+        next.put("groups", List.of(Map.of("name", "包邮*" + NAME_TAG)));
+        next.put("contacts", List.of(Map.of("remark", "张总" + NAME_TAG)));
+        subscriptionService.update(sub, new SubscriptionService.UpdateCommand("改过的名字", next,
+                null, null, null, null, null, null, null));
+
+        long afterRoom = ingestMessage(ROOM_NAMED, "7714202", "after the edit");
+        long afterDirect = ingestMessage(DIRECT_REMARKED, "7714203", "after the edit");
+        assertThat(subsOf(afterRoom)).as("改完后的下一条群消息按新条件入队").containsExactly(sub);
+        assertThat(subsOf(afterDirect)).as("新加的联系人条件也生效").containsExactly(sub);
+        assertThat(subsOf(before)).as("改条件不回填：之前没入队的不会补").isEmpty();
+        WxSubscriptionEntity row = subscriptionMapper.selectById(sub);
+        String canonical = "{\"contacts\":[{\"remark\":\"张总" + NAME_TAG + "\"}],\"groups\":[{\"name\":\"包邮*" + NAME_TAG + "\"}]}";
+        assertThat(row.getName()).isEqualTo("改过的名字");
+        assertThat(objectMapper.readTree(row.getFilter())).as("jsonb 列里是改后的条件")
+                .isEqualTo(objectMapper.readTree(canonical));
+        assertThat(row.getFilterHash()).as("hash 是新条件的规范形的 sha256")
+                .isEqualTo(SubscriptionFilter.sha256Hex(canonical));
+
+        // 改成与同消费者另一棵订阅相同的条件 → 10401，条件不动
+        subscription(consumerId, "t10it_sub_scope_edit2", "{\"groups\":[{\"name\":\"另一个群" + NAME_TAG + "\"}]}", "POLL",
+                null, 60, 8, 30, 1);
+        assertThatThrownBy(() -> subscriptionService.update(sub, new SubscriptionService.UpdateCommand(null,
+                Map.<String, Object>of("groups", List.of(Map.of("name", "另一个群" + NAME_TAG))),
+                null, null, null, null, null, null, null)))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getCode()).isEqualTo(10401));
+        assertThat(subsOf(ingestMessage(ROOM_PLAIN, "7714204", "still the old filter")))
+                .as("被拒的那次不改条件").isEmpty();
+    }
+
+    /** 命中预览：与投递同一份条件解析与名称目录；带 accounts 时只认这些账号名下的名字；没设范围只给总数；非法条件 10604。 */
+    @Test
+    void previewListsWhatAScopeHitsAndOnlyCountsWhenUnscoped() throws SQLException {
+        seedDirectory();
+        exec("INSERT INTO wx_contact (account, username, source, nick_name) VALUES "
+                + "('" + ACC_OTHER + "', '" + ROOM_NAMED + "', 'CONTACT', 'B 账号眼里的群名')");
+        ingestMessage(ROOM_NAMED, "7714301", "preview me");
+        ingestMessage(DIRECT_PLAIN, "7714302", "preview me");
+        matcher.refresh();
+
+        SubscriptionPreviewVO byName = previewService.preview(Map.of("groups", List.of(Map.of("name", "包邮*" + NAME_TAG))));
+        assertThat(byName.scoped()).isTrue();
+        assertThat(byName.truncated()).isFalse();
+        assertThat(byName.total()).isEqualTo(1);
+        ChatPreviewVO only = byName.list().get(0);
+        assertThat(only.username()).isEqualTo(ROOM_NAMED);
+        assertThat(only.isGroup()).isTrue();
+        assertThat(only.name()).isEqualTo("包邮交流群" + NAME_TAG);
+        assertThat(only.remark()).isNull();
+        assertThat(only.matchedBy()).isEqualTo("groups");
+
+        SubscriptionPreviewVO byIdAndRemark = previewService.preview(Map.of(
+                "chats", List.of(DIRECT_PLAIN), "contacts", List.of(Map.of("remark", "张总" + NAME_TAG))));
+        assertThat(byIdAndRemark.total()).isEqualTo(2);
+        assertThat(byIdAndRemark.list()).extracting(ChatPreviewVO::matchedBy)
+                .as("选中的会话排在前，其后是条件命中的").containsExactly("chats", "contacts");
+        assertThat(byIdAndRemark.list().get(1).remark()).as("显示用的备注").isEqualTo("张总" + NAME_TAG);
+
+        assertThat(previewService.preview(Map.of("accounts", List.of(ACC_OTHER),
+                "groups", List.of(Map.of("name", "包邮*" + NAME_TAG)))).total())
+                .as("带了别的账号：名字只认那个账号名下的，A 眼里的群名不算").isZero();
+        assertThat(previewService.preview(Map.of("accounts", List.of(ACC_OTHER),
+                "groups", List.of(Map.of("name", "B 账号*")))).total()).isEqualTo(1);
+
+        SubscriptionPreviewVO unscoped = previewService.preview(null);
+        assertThat(unscoped.scoped()).as("没设范围 = 全部会话").isFalse();
+        assertThat(unscoped.list()).isEmpty();
+        assertThat(unscoped.total()).as("已知会话总数（目录里有名字的 ∪ 消息表里出现过的）")
+                .isGreaterThanOrEqualTo(4);
+
+        // 只带 chats（精确清单）：清单里的会话必然命中，不查消息表也不扫候选集；名字照名称目录取——
+        // 群名也在（通讯录接口只认联系人表，管理台靠这个形态把会话 ID 换成显示名）；谁都没见过的会话也有行，只是没有名字
+        SubscriptionPreviewVO picked = previewService.preview(Map.of("chats",
+                List.of(DIRECT_PLAIN, "t10it_never_seen@chatroom", ROOM_NAMED)));
+        assertThat(picked.scoped()).isTrue();
+        assertThat(picked.total()).isEqualTo(3);
+        assertThat(picked.list()).extracting(ChatPreviewVO::matchedBy).containsOnly("chats");
+        assertThat(picked.list()).extracting(ChatPreviewVO::username)
+                .containsExactlyInAnyOrder(DIRECT_PLAIN, "t10it_never_seen@chatroom", ROOM_NAMED);
+        ChatPreviewVO room = picked.list().stream().filter(c -> c.username().equals(ROOM_NAMED)).findFirst().orElseThrow();
+        assertThat(room.isGroup()).isTrue();
+        assertThat(room.name()).as("群名取自名称目录（这个群在两个账号下各有名字）")
+                .isIn("包邮交流群" + NAME_TAG, "B 账号眼里的群名");
+        ChatPreviewVO unseen = picked.list().stream().filter(c -> c.username().endsWith("never_seen@chatroom"))
+                .findFirst().orElseThrow();
+        assertThat(unseen.isGroup()).isTrue();
+        assertThat(unseen.name()).as("目录里没有的会话：没有名字，管理台回退显示用户名").isNull();
+
+        assertThatThrownBy(() -> previewService.preview(Map.of("groups", "x")))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getCode()).isEqualTo(10604));
+    }
+
+    // ================================================================ L. 删除订阅的级联清队（v1.2.1）
+
+    /**
+     * 删除订阅 = 软删 + 该订阅未投递的 PENDING 行整队置 SKIPPED（error='subscription deleted'）：
+     * 行保留在账本里可追溯，但不留永远不会再被认领的假积压（认领查询排除已删订阅，PENDING 原本只会
+     * 永远停在原地、还被积压统计的 totals 算进去）；同一条消息在其它订阅名下的行不动。
+     */
+    @Test
+    void deletingTheSubscriptionCascadeSkipsItsPendingRowsOnly() throws SQLException {
+        long consumerId = consumer("t10it_del", null, null);
+        long gone = subscription(consumerId, "t10it_sub_del", "{\"chats\":[\"" + DIRECT_PLAIN + "\"]}", "POLL",
+                null, 60, 8, 30, 1);
+        // 条件不同才不撞 uk(consumer_id, filter_hash)；关键字 "cascade" 对着下面那条消息正文，两棵都命中
+        long kept = subscription(consumerId, "t10it_sub_del_keep", "{\"chats\":[\"" + DIRECT_PLAIN + "\"],\"keyword\":\"cascade\"}", "POLL",
+                null, 60, 8, 30, 1);
+        matcher.refresh();
+
+        long inChat = ingestMessage(DIRECT_PLAIN, "7715001", "cascade");
+        assertThat(subsOf(inChat)).as("两棵订阅都命中同一条消息").containsExactlyInAnyOrder(gone, kept);
+
+        subscriptionService.delete(gone);
+        assertThat(subscriptionMapper.selectById(gone).getIsDeleted()).as("订阅是软删，行保留").isEqualTo(1);
+
+        Map<Long, String> statusBySub = deliveriesOfMessage(inChat).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        WxSubscriptionDeliveryEntity::getSubscriptionId, WxSubscriptionDeliveryEntity::getStatus));
+        assertThat(statusBySub).as("被删订阅的行级联置为已跳过；另一棵订阅的行不动")
+                .containsEntry(gone, "SKIPPED").containsEntry(kept, "PENDING");
+        assertThat(deliveriesOfMessage(inChat).stream()
+                .filter((r) -> r.getSubscriptionId() == gone).findFirst().orElseThrow().getError())
+                .as("级联清队的留痕区分于手动跳过（skipped by admin）").isEqualTo("subscription deleted");
+    }
+
     // ================================================================ I. 配额 whitelist-paths yml 绑定生效
 
     /**
@@ -834,6 +1082,10 @@ class SubscriptionDeliveryIntegrationTest {
         exec("DELETE FROM wx_subscription WHERE consumer_id IN "
                 + "(SELECT id FROM wx_consumer WHERE name LIKE '" + CONSUMER_PREFIX + "%')");
         exec("DELETE FROM wx_consumer WHERE name LIKE '" + CONSUMER_PREFIX + "%'");
+        // 关系层（K 段的名称目录造数）按测试账号前缀
+        exec("DELETE FROM wx_group WHERE account LIKE 'wxid\\_t10it\\_%'");
+        exec("DELETE FROM wx_conversation WHERE account LIKE 'wxid\\_t10it\\_%'");
+        exec("DELETE FROM wx_contact WHERE account LIKE 'wxid\\_t10it\\_%'");
         // 消息域按 chat 前缀（先例 MessageIngestIntegrationTest 口径）
         exec("DELETE FROM wx_message_attachment WHERE message_id IN "
                 + "(SELECT id FROM wx_message WHERE chat_username LIKE '" + CHAT_PREFIX + "%')");

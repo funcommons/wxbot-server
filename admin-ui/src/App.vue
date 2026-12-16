@@ -25,6 +25,8 @@
 @media (max-width: 767px) {
   /* 分页条放不下时换行、靠左——不换行的话它比正文宽，右对齐时会从左缘溢出，「每页条数」被裁掉 */
   .el-pagination { flex-wrap: wrap; row-gap: 8px; justify-content: flex-start !important; }
+  /* 触控页码各 44px：页码容器也必须可缩可换行，否则页数一多仍会把整个文档撑宽。 */
+  .el-pagination .el-pager { flex-wrap: wrap; min-width: 0; max-width: 100%; row-gap: 4px; }
 }
 
 /* 触控热区 ≥ 44×44（Fc SDK 规范 §2.1「鼠标 + 触控双适配，最小点击热区 44px x 44px」）。

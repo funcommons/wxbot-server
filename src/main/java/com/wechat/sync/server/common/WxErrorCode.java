@@ -27,8 +27,10 @@ public final class WxErrorCode {
 
     /**
      * 10604 订阅 filter 非法（SUBSCRIPTION_DESIGN §9）：未知键 / 值类型错 / 列表 &gt;100 /
-     * keyword &gt;64 字符 / include_revoked 非布尔；以及「订阅条件不可变」的更新拒绝
-     * （改条件 = 删旧建新，§2.2 uk(consumer_id, filter_hash) 语义）。
+     * keyword &gt;64 字符 / include_revoked 非布尔；v1.2.0 起会话范围条件（groups / contacts）不是对象数组、
+     * 元素不是对象 / 含未知字段 / 字段不是字符串 / 通配模式 &gt;128。create、update（改条件）与命中预览
+     * （subscription.preview）同一个口径。条件自 v1.2.0 起可以原地改，不再有「不可变」的拒绝；
+     * 改成与同消费者另一棵订阅相同的条件是 10401（唯一冲突），不在这里。
      */
     public static final int SUBSCRIPTION_FILTER_INVALID = 10604;
 

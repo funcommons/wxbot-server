@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wechat.sync.server.account.dto.AccountRegisterRequest;
+import com.wechat.sync.server.account.dto.AccountTaskStatsRow;
 import com.wechat.sync.server.account.dto.AccountVO;
 import com.wechat.sync.server.account.entity.WxAccountEntity;
 import com.wechat.sync.server.account.mapper.WxAccountMapper;
@@ -14,6 +15,7 @@ import fun.commons.framework4j.web.ApiException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,7 +24,6 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -46,6 +47,10 @@ public class AccountService {
     private final WxAccountMapper accountMapper;
     private final TokenService tokenService;
     private final WxSyncCursorMapper cursorMapper;
+
+    /** 非 final 字段注入，保留既有单测的三参构造器；单测缺省 90 秒。 */
+    @Value("${wx-sync.account-online-seconds:90}")
+    private int accountOnlineSeconds = 90;
 
     /**
      * 注册账号：预检查重 + INSERT 撞唯一索引兜底（并发下预检查不可靠——双方都可能通过
@@ -75,20 +80,92 @@ public class AccountService {
 
     public AccountVO detail(String account) {
         WxAccountEntity entity = require(account);
-        return AccountVO.from(entity).withLastSynced(lastSyncedTimes(List.of(entity.getAccount())));
+        OffsetDateTime now = OffsetDateTime.now();
+        return AccountVO.from(entity, lastSyncedTimes(List.of(account)).get(account),
+                taskStats(List.of(account)).get(account), now, accountOnlineSeconds);
     }
 
+    /** 旧契约：不带筛选，行为与 v1.2.1 相同。 */
     public PageVO<AccountVO> list(long page, long pageSize) {
+        return list(page, pageSize, null, null, null);
+    }
+
+    /**
+     * 账号运行列表。keyword 在全量账号范围匹配 account / wxid / hostname；online 与 acceptingTasks
+     * 都由服务端时间判定，筛选发生在分页之前，绝不只筛当前页。
+     * acceptingTasks=true 要求心跳与 task 流拉取都新鲜、显式模式不是 off，且没有显式声明空能力；
+     * 空拉取也算拉取证据。旧客户端未声明 task_types（NULL）与显式空数组（空串）严格区分。
+     */
+    public PageVO<AccountVO> list(long page, long pageSize, String keyword, Boolean online, Boolean acceptingTasks) {
         PageVO.PageParams params = PageVO.clamp(page, pageSize);
+        OffsetDateTime now = OffsetDateTime.now();
+        LambdaQueryWrapper<WxAccountEntity> query = new LambdaQueryWrapper<WxAccountEntity>()
+                .eq(WxAccountEntity::getIsDeleted, NORMAL);
+        String kw = trimToNull(keyword);
+        if (kw != null) {
+            String pattern = "%" + escapeLike(kw) + "%";
+            query.and(w -> w.apply("account ILIKE {0}", pattern)
+                    .or().apply("wxid ILIKE {0}", pattern)
+                    .or().apply("hostname ILIKE {0}", pattern));
+        }
+        if (online != null) {
+            applyFresh(query, "last_seen_at", online, now);
+        }
+        if (acceptingTasks != null) {
+            // 整个 READY 谓词取反才是“当前不可接单”：离线、off、从未拉取、拉取中断都包含。
+            String ready = freshSql("last_seen_at") + " AND " + freshSql("last_task_poll_at")
+                    + " AND LOWER(BTRIM(COALESCE(task_mode, ''))) <> 'off'"
+                    + " AND (task_types IS NULL OR BTRIM(task_types) <> '')";
+            query.apply(acceptingTasks ? ready : "NOT (" + ready + ")", now, Math.max(30, accountOnlineSeconds));
+        }
+        query.orderByDesc(WxAccountEntity::getId);
         Page<WxAccountEntity> result = accountMapper.selectPage(
-                Page.of(params.page(), params.pageSize()),
-                new LambdaQueryWrapper<WxAccountEntity>()
-                        .eq(WxAccountEntity::getIsDeleted, NORMAL)
-                        .orderByDesc(WxAccountEntity::getId));
-        List<AccountVO> rows = result.getRecords().stream().map(AccountVO::from).toList();
-        Map<String, OffsetDateTime> synced = lastSyncedTimes(rows.stream().map(AccountVO::account).toList());
-        return PageVO.map(rows.stream().map(row -> row.withLastSynced(synced)).toList(), result.getTotal(),
-                params.page(), params.pageSize(), Function.identity());
+                Page.of(params.page(), params.pageSize()), query);
+        List<WxAccountEntity> records = result.getRecords();
+        List<String> accounts = records.stream().map(WxAccountEntity::getAccount).toList();
+        Map<String, OffsetDateTime> synced = lastSyncedTimes(accounts);
+        Map<String, AccountTaskStatsRow> taskStats = taskStats(accounts);
+        List<AccountVO> rows = records.stream()
+                .map(e -> AccountVO.from(e, synced.get(e.getAccount()), taskStats.get(e.getAccount()),
+                        now, accountOnlineSeconds)).toList();
+        return PageVO.of(rows, result.getTotal(), params.page(), params.pageSize());
+    }
+
+    /** 同一套活性 SQL 供查询过滤与 AccountVO 使用：显式间隔至少给三个心跳周期。 */
+    private void applyFresh(LambdaQueryWrapper<WxAccountEntity> query, String column, boolean wanted, OffsetDateTime now) {
+        String condition = freshSql(column);
+        query.apply(wanted ? condition : "NOT (" + condition + ")", now, Math.max(30, accountOnlineSeconds));
+    }
+
+    private static String freshSql(String column) {
+        return column + " IS NOT NULL AND " + column
+                + " >= {0} - make_interval(secs => GREATEST({1}, COALESCE(heartbeat_interval_seconds, 0) * 3))";
+    }
+
+    /** 当页账号的任务摘要一次取回；空页不打 wx_task。 */
+    private Map<String, AccountTaskStatsRow> taskStats(Collection<String> accounts) {
+        if (accounts == null || accounts.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, AccountTaskStatsRow> out = new HashMap<>();
+        for (AccountTaskStatsRow row : accountMapper.selectTaskStats(accounts)) {
+            if (row.account() != null) {
+                out.put(row.account(), row);
+            }
+        }
+        return out;
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**

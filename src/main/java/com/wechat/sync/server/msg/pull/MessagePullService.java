@@ -148,6 +148,8 @@ public class MessagePullService {
             effective = new PullRequest(request.stream(), request.limit(), request.waitMs(),
                     eventStream.tailCursor(), request.filter());
         }
+        // 活性只在外部请求入口记一次；长轮询内 500ms 的兜底复取不能放大成持续账号 UPDATE。
+        stream.onPoll(principal, effective);
         PullBatch first = stream.fetch(principal, effective);
         // 空批的游标一律取「实际使用的」游标：event 流不带游标时它就是本次固定的末尾游标——
         // 客户端拿着它续读才不会漏掉两次拉取之间到达的事件

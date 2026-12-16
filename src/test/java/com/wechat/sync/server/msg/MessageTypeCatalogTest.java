@@ -30,7 +30,7 @@ class MessageTypeCatalogTest {
             new String[]{"task.renew", "CLIENT", "NATURAL", "120"},
             new String[]{"delivery.report", "CONSUMER", "NATURAL", "120"});
 
-    /** §5.3：管理与查询 40 种（全部 admin、存回执、缺省配额）。 */
+    /** §5.3：管理与查询 44 种（全部 admin、缺省配额；命令存回执，查询不存）。v1.2.1 加投递的 skip / skip_pending / stats。 */
     private static final List<String> ADMIN_TYPES = List.of(
             "account.create", "account.delete", "token.issue", "account.list", "account.get",
             "reg_code.issue", "reg_code.revoke", "reg_code.list",
@@ -38,18 +38,20 @@ class MessageTypeCatalogTest {
             "schedule.create", "schedule.list", "schedule.get", "schedule.update",
             "consumer.create", "consumer.list", "consumer.delete",
             "subscription.create", "subscription.update", "subscription.delete", "subscription.get",
-            "subscription.list", "delivery.list", "delivery.requeue_dead", "delivery.redeliver",
+            "subscription.list", "subscription.preview",
+            "delivery.list", "delivery.requeue_dead", "delivery.redeliver",
+            "delivery.skip", "delivery.skip_pending", "delivery.stats",
             "chat.list", "message.list", "message.search", "message.get", "contact.list",
             "group_member.list", "attachment.get", "statistic.dedup", "statistic.daily", "ingest_batch.list",
             "status.get", "blob.get");
 
     @Test
-    void catalogHasExactlyTheDesignedFortyNineTypes() {
+    void catalogHasExactlyTheDesignedFiftyThreeTypes() {
         List<String> expected = new ArrayList<>();
         CLIENT_TYPES.forEach(row -> expected.add(row[0]));
         expected.addAll(ADMIN_TYPES);
 
-        assertThat(MessageType.values()).as("类型总数 9 + 40").hasSize(49);
+        assertThat(MessageType.values()).as("类型总数 9 + 44").hasSize(53);
         assertThat(MessageType.codes()).containsExactlyInAnyOrderElementsOf(expected);
         for (MessageType type : MessageType.values()) {
             assertThat(type.code()).as("类型名 %s 符合 资源.动作 命名", type).matches(NAME);
@@ -81,7 +83,8 @@ class MessageTypeCatalogTest {
             MessageType.Category expected = switch (code) {
                 case "account.list", "account.get", "reg_code.list", "task.list", "task_run.list",
                      "schedule.list", "schedule.get", "consumer.list", "subscription.get", "subscription.list",
-                     "delivery.list", "chat.list", "message.list", "message.search", "message.get",
+                     "subscription.preview",
+                     "delivery.list", "delivery.stats", "chat.list", "message.list", "message.search", "message.get",
                      "contact.list", "group_member.list", "attachment.get", "statistic.dedup", "statistic.daily",
                      "ingest_batch.list", "status.get", "blob.get" -> MessageType.Category.QUERY;
                 default -> MessageType.Category.COMMAND;

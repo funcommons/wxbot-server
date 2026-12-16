@@ -266,7 +266,12 @@ class SubscriptionEntitiesMappingTest {
             Map.entry("backstopEnqueue", List.of(
                     "ON CONFLICT (subscription_id, message_id) DO NOTHING", "wx_message_source_rel",
                     "include_revoked", "s.enabled = 1")),
-            Map.entry("cleanupDelivered", List.of("status = 'DELIVERED'", "IN (SELECT", "LIMIT #{cap}")),
+            Map.entry("cleanupDelivered", List.of("status IN ('DELIVERED', 'SKIPPED')", "IN (SELECT", "LIMIT #{cap}")),
+            Map.entry("skipPending", List.of("status = 'SKIPPED'", "status = 'PENDING'", "skipped by admin")),
+            Map.entry("skipAllPendingRows", List.of("status = 'SKIPPED'", "status = 'PENDING'",
+                    "subscription_id = #{subscriptionId}", "skipped by admin")),
+            Map.entry("skipPendingOfDeletedSubscription", List.of("status = 'SKIPPED'", "status = 'PENDING'",
+                    "subscription_id = #{subscriptionId}", "subscription deleted")),
             Map.entry("upsertGlobalCursor", List.of("ON CONFLICT (scope) DO UPDATE", "GREATEST")));
 
     @Test

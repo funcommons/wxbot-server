@@ -46,6 +46,19 @@ SECRETS = []                 # 本脚本签到过的令牌：失败回显前逐�
 SUBS, CONS = [], []          # 建过的订阅 / 消费者 id，收尾软删
 
 
+try:
+    # 输出被重定向 / 后台跑的时候，Windows 上 Python 的标准输出会退回本地编码（GBK）：遇到编不了的字符别崩，用替代符
+    sys.stdout.reconfigure(errors='replace')
+except (AttributeError, ValueError):
+    pass
+
+# 这个脚本到处按 UTF-8 解码子进程的输出、比对中文文案；而没有控制台的时候，Windows 上的 Python（包括
+# t10_deploy_accept.sh 里内嵌的那一段）会退回本地编码（GBK）输出——2026-12-14 在后台跑回归时因此假失败。
+# 脚本自己进 UTF-8 模式，并传给所有子进程，不依赖调用方设 PYTHONUTF8
+os.environ['PYTHONIOENCODING'] = 'utf-8'
+os.environ['PYTHONUTF8'] = '1'
+
+
 def say(msg=''):
     print(msg, flush=True)
 

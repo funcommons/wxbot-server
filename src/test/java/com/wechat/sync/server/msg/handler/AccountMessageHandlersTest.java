@@ -146,13 +146,17 @@ class AccountMessageHandlersTest extends HandlerTestSupport {
     @Test
     void accountListAndGetForwardTheArguments() throws Exception {
         PageVO<AccountVO> page = new PageVO<>(List.of(accountVo()), 1, 3, 50, false);
-        given(accountService.list(3L, 50L)).willReturn(page);
-        given(accountService.list(1L, 20L)).willReturn(page);
+        given(accountService.list(3L, 50L, null, null, null)).willReturn(page);
+        given(accountService.list(1L, 20L, null, null, null)).willReturn(page);
+        given(accountService.list(2L, 30L, "wxid_a", true, true)).willReturn(page);
 
         assertThat(handlers.get(MessageType.ACCOUNT_LIST).handle(admin(), data("{\"page\":3,\"page_size\":50}")))
                 .isSameAs(page);
         assertThat(handlers.get(MessageType.ACCOUNT_LIST).handle(admin(), data(null)))
                 .as("分页缺省 page=1 / page_size=20").isSameAs(page);
+        assertThat(handlers.get(MessageType.ACCOUNT_LIST).handle(admin(), data("{\"page\":2,\"page_size\":30,"
+                + "\"keyword\":\"wxid_a\",\"online\":true,\"accepting_tasks\":true}")))
+                .as("在线 / 可接单与全量关键字筛选都透传").isSameAs(page);
 
         AccountVO vo = accountVo();
         given(accountService.detail(ACCOUNT)).willReturn(vo);
@@ -212,6 +216,7 @@ class AccountMessageHandlersTest extends HandlerTestSupport {
         OffsetDateTime created = OffsetDateTime.parse("2026-12-01T08:00:00Z");
         return new AccountVO(100L, ACCOUNT, "wxid_example0001", "dev-1", "4.0.0",
                 OffsetDateTime.parse("2026-12-03T10:15:30+08:00"), OffsetDateTime.parse("2026-12-03T10:16:00+08:00"),
-                created, created);
+                created, created, false, "NEVER", null, "UNKNOWN", false, null, false, List.of(), false,
+                null, null, null, null, null, null, 0L, 0L, 0L);
     }
 }

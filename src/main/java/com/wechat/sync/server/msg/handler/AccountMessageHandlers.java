@@ -50,7 +50,8 @@ public class AccountMessageHandlers implements MessageHandlerRegistry.Registrar 
             return tokenService.issueForAccount(account, ttl);
         });
         binding.on(MessageType.ACCOUNT_LIST, (principal, data) ->
-                accountService.list(data.longOr("page", 1), data.longOr("page_size", 20)));
+                accountService.list(data.longOr("page", 1), data.longOr("page_size", 20),
+                        data.text("keyword"), data.optionalBoolean("online"), data.optionalBoolean("accepting_tasks")));
         binding.on(MessageType.ACCOUNT_GET, (principal, data) ->
                 accountService.detail(data.requiredText("account")));
 

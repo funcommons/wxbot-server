@@ -33,10 +33,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,11 +64,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <ul>
  *   <li>前缀隔离：账号 {@code wxid_t9it_}、会话 {@code t9it_}、注册码 label {@code t9it}；</li>
  *   <li>wx_account 只删 {@code LIKE 'wxid_t9it_%'}——真库有 5 行真实账号，绝不可全删；</li>
- *   <li>wx_task_schedule 只删 {@code id > 3}——种子计划 id 1/2/3 是生产计划；</li>
+ *   <li>wx_task_schedule 只删 {@code account LIKE 'wxid_t9it_%'}——本类造的计划都挂测试账号；种子计划 id 1/2/3
+ *       与管理员自己建的计划（id 是雪花，照样 &gt; 3）都不动；</li>
  *   <li>种子在 @BeforeAll 临时 {@code enabled=0}（materializeDueSchedules 会命中到期种子并把
- *       next_materialize_at 推走 = 改生产状态；测试期间旧版服务无调度器，停用无副作用），
- *       @AfterAll 恢复 enabled=1 并把 next_materialize_at 拨到 {@code now()+interval}（一个自然
- *       周期后首跑——语义等价于正常物化节奏，且避免本 JVM 残留调度线程立即物化生产种子）；</li>
+ *       next_materialize_at 推走 = 改生产状态），停用前先记下各自的 enabled，@AfterAll <b>原样恢复</b>；
+ *       next_materialize_at 全程不碰（停用期间物化扫描改不了它）。早先的写法是无条件恢复成 enabled=1、
+ *       再把 next_materialize_at 拨到 {@code now()+interval}：跑一遍全量测试就把管理员停用掉的计划重新启用、
+ *       把周计划再推迟一周（2026-12-15 实测踩到：停用掉的 2 号计划在一次全量构建之后又成了启用）；</li>
  *   <li>wx_reg_code 只删 {@code label LIKE 't9it%'}（签发时统一打此 label）；</li>
  *   <li>不 TRUNCATE、不动 v4 表的既有行；@BeforeEach 全量清测试前缀，保证物化三连测互不污染。</li>
  * </ul>
@@ -100,6 +104,9 @@ class TaskDispatchIntegrationTest {
     @Autowired private WxSyncCursorMapper cursorMapper;
     @Autowired private WxRegCodeMapper regCodeMapper;
     @Autowired private DataSource dataSource;
+
+    /** 种子计划停用前的 enabled（id → enabled）：@AfterAll 原样恢复，管理员停用掉的不能被测试重新启用。 */
+    private final Map<Long, Integer> seedEnabledBefore = new LinkedHashMap<>();
 
     @BeforeAll
     void setUpClass() throws SQLException {
@@ -503,8 +510,8 @@ class TaskDispatchIntegrationTest {
         exec("DELETE FROM wx_task_run WHERE task_id IN "
                 + "(SELECT id FROM wx_task WHERE account LIKE '" + ACC_PREFIX + "%')");
         exec("DELETE FROM wx_task WHERE account LIKE '" + ACC_PREFIX + "%'");
-        // 计划只删 id > 3（种子 id 1/2/3 是生产计划，绝不可动）
-        exec("DELETE FROM wx_task_schedule WHERE id > 3");
+        // 计划只删挂测试账号的（本类造的计划都是）：种子 1/2/3 的 account 是空，管理员自己建的计划也不挂测试账号
+        exec("DELETE FROM wx_task_schedule WHERE account LIKE '" + ACC_PREFIX + "%'");
         // 账号只删测试前缀（真库 wx_account 有 5 行真实数据，绝不可全删）
         exec("DELETE FROM wx_account WHERE account LIKE '" + ACC_PREFIX + "%'");
         exec("DELETE FROM wx_conversation WHERE account LIKE '" + ACC_PREFIX + "%'");
@@ -513,21 +520,30 @@ class TaskDispatchIntegrationTest {
         exec("DELETE FROM wx_reg_code WHERE label LIKE '" + REG_LABEL + "%'");
     }
 
-    /** 测试期间停用生产种子（防 materializeDueSchedules 命中到期种子改生产状态）。 */
+    /**
+     * 测试期间停用生产种子（防 materializeDueSchedules 命中到期种子改生产状态）。
+     * 停用前先把各自的 enabled 记下来，@AfterAll 照着恢复——不写成「恢复成 1」：库里哪条是管理员停用着的，测试无从知道。
+     */
     private void disableSeeds() throws SQLException {
+        seedEnabledBefore.clear();
+        try (Connection conn = dataSource.getConnection();
+             Statement st = conn.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id, enabled FROM wx_task_schedule WHERE id IN (1, 2, 3)")) {
+            while (rs.next()) {
+                seedEnabledBefore.put(rs.getLong(1), rs.getInt(2));
+            }
+        }
         exec("UPDATE wx_task_schedule SET enabled = 0 WHERE id IN (1, 2, 3)");
     }
 
     /**
-     * 恢复种子并拨到下一自然周期：enabled=1 + next_materialize_at = now()+interval。
-     * 拨周期的原因：并行的 dev 服务进程（其调度线程是活的）会在种子到期时物化——测试刚恢复
-     * 就立即到期会被它当场物化掉；推迟一个自然周期语义无损（正常物化节奏本就如此）。
+     * 把种子恢复成测试前的样子：只写回记下来的 enabled。next_materialize_at 不碰——测试期间种子是停用的，
+     * 物化扫描没改过它；若它在测试前就已经到期，恢复后由在跑的服务端按正常节奏去物化，与没跑过测试一样。
      */
     private void restoreSeeds() throws SQLException {
-        exec("UPDATE wx_task_schedule SET enabled = 1, "
-                + "next_materialize_at = now() + (interval_seconds * interval '1 second') "
-                + "WHERE id IN (1, 2, 3) AND interval_seconds IS NOT NULL");
-        exec("UPDATE wx_task_schedule SET enabled = 1 WHERE id IN (1, 2, 3) AND interval_seconds IS NULL");
+        for (Map.Entry<Long, Integer> seed : seedEnabledBefore.entrySet()) {
+            exec("UPDATE wx_task_schedule SET enabled = " + seed.getValue() + " WHERE id = " + seed.getKey());
+        }
     }
 
     private void exec(String sql) throws SQLException {

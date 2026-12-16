@@ -2,8 +2,8 @@
 -- framework4j 基础设施表（框架自有，非业务表）
 --
 -- 本文件是 framework4j 中间件自身的运行时表，幂等（IF NOT EXISTS），可重复执行。
--- 它 **不属于** 业务 schema.sql —— 那是 wx_ 业务表（wx_account / wx_message 等 13 表）
--- 的设计权威（见 ../../../schema.sql + DB_DESIGN.md），两者互不归属、互不引用。
+-- 它 **不属于** 业务 schema.sql —— 那是 wx_ 业务表（wx_account / wx_message 等 23 张，含 v5–v7 增量）
+-- 的建表脚本（同目录的 schema.sql），两者互不归属、互不引用。
 --
 -- 表结构来源（严格对齐，勿擅自增删列/改类型）：
 --   framework4j-audit/src/main/java/fun/commons/framework4j/audit/service/JdbcAuditSink.java

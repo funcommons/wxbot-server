@@ -17,6 +17,10 @@ public interface PullStream {
     /** 本实现承接的流。 */
     MessageStream stream();
 
+    default void onPoll(MessagePrincipal principal, PullRequest request) {
+        // 大多数流没有额外观测；task 流在这里、且只在每个外部请求的入口记一次活性。
+    }
+
     /**
      * 取件。
      *

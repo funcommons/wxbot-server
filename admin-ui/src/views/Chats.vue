@@ -11,27 +11,27 @@
           <FcSegmented v-model="chatKind" size="sm" block :options="kindOptions" :aria-label="t('chatv.kindLabel')"
                        @change="reload" />
           <div class="wx-list-meta">
-            <FcSelect v-model="account" size="small" :options="accountOptions" style="width: 100%"
-                      :aria-label="t('tok.account')" @change="reload" />
+            <AccountFilterSelect v-model="account" width="100%" @change="onAccountChange" @loaded="accounts = $event" />
             <span class="meta">{{ t('chatv.loaded', { n: rows.length }) }}</span>
           </div>
         </div>
         <div ref="listEl" class="sess-scroll" role="listbox" :aria-label="t('chatv.sessionList')" @scroll="onSessScroll">
           <!-- 键盘：↑ / ↓ 在会话间移动并打开，回车 / 空格打开当前会话；焦点只停在当前会话那一行（Tab 一步跳过整张列表） -->
-          <div v-for="r in viewRows" :key="r.username" class="sess-item" :data-user="r.username"
-               :class="{ active: r.username === activeChat }" role="option"
-               :aria-selected="r.username === activeChat" :tabindex="r.username === tabStopChat ? 0 : -1"
+          <div v-for="r in viewRows" :key="selectionKey(r)" class="sess-item" :data-user="r.username"
+               :data-chat-key="selectionKey(r)" :class="{ active: isActive(r) }" role="option"
+               :aria-selected="isActive(r)" :tabindex="selectionKey(r) === tabStopKey ? 0 : -1"
                @click="openChat(r)" @keydown="onSessKey($event, r)">
             <div class="sess-avwrap">
-              <FcAvatar :src="avatarOf(r.username)" :name="dispName(r.username)" size="medium" />
+              <FcAvatar :src="avatarAt(r.username, rowAccount(r))" :name="dispAt(r.username, rowAccount(r))" size="medium" />
             </div>
             <div class="sess-main">
               <div class="sess-top">
-                <span class="sess-name">{{ dispName(r.username) }}</span>
+                <span class="sess-name">{{ dispAt(r.username, rowAccount(r)) }}</span>
                 <span class="sess-time">{{ fmtSessTime(r.last_message_at) }}</span>
               </div>
               <div class="sess-bottom">
                 <span class="sess-summary">{{ sessSummary(r) }}</span>
+                <span v-if="r.account" class="sess-account" :title="r.account">{{ accountLabel(r.account) }}</span>
               </div>
             </div>
           </div>
@@ -240,9 +240,10 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { Back, Refresh, Search } from '@element-plus/icons-vue'
 import {
-  FcAvatar, FcButton, FcDialog, FcDrawer, FcEmpty, FcInput, FcSegmented, FcSelect,
-  FcSkeleton, type SelectOption,
+  FcAvatar, FcButton, FcDialog, FcDrawer, FcEmpty, FcInput, FcSegmented,
+  FcSkeleton,
 } from '@/components/sdk'
+import AccountFilterSelect from '@/components/AccountFilterSelect.vue'
 import { requestData, requestDataAll, pushAll, errorText, useEvents, type Envelope } from '@/api/msg'
 import { ApiError } from '@/api/client'
 import type { AccountVO, ChatRowVO, ContactRowVO, CursorPageVO, MessageRowVO, PageVO } from '@/api/types'
@@ -268,20 +269,27 @@ const kindOptions = [
 ]
 
 const accounts = ref<AccountVO[]>([])
-/** 下拉里「全部账号」的取值：空串会被下拉当成未选择而显示占位符，所以用哨兵值。 */
-const ALL_ACCOUNTS = '__all__'
-const account = ref(ALL_ACCOUNTS)
-const accountOptions = computed<SelectOption[]>(() => [
-  { label: t('chatv.allAccounts'), value: ALL_ACCOUNTS },
-  ...accounts.value.map((a) => ({ label: a.wxid || a.account, value: a.account })),
-])
-/**
- * 当前会话归属的账号：筛选栏选了具体账号就是它；「全部账号」时取会话自己带的 account。
- * 不能回落到「列表里第一个账号」——多账号时那样会把消息发给另一个账号的 wxbot-helper 去 OCR，
- * 气泡的左右归属（isSelf）也会判错。合成行 / 兜底聚合行可能没有账号：此时不能发送，输入区会提示先选账号。
- */
-const myAccount = computed(() => (account.value === ALL_ACCOUNTS ? '' : account.value)
-  || rows.value.find((r) => r.username === activeChat.value)?.account || '')
+/** 空串 = 全部账号；共享选择器负责全量分页、在线状态刷新与账号 → wxid 映射。 */
+const account = ref(typeof route.query.account === 'string' ? route.query.account : '')
+const accountLabel = (value: string) => accounts.value.find((a) => a.account === value)?.wxid || value
+const activeChat = ref('')
+const activeAccount = ref('')
+const activeKey = computed(() => scopedKey(activeAccount.value, activeChat.value))
+function scopedKey(scope: string | null | undefined, username: string) {
+  return `${scope || ''}\n${username}`
+}
+function rowAccount(r: ChatRowVO): string {
+  return r.account || account.value || ''
+}
+function selectionKey(r: ChatRowVO): string {
+  return scopedKey(rowAccount(r), r.username)
+}
+function isActive(r: ChatRowVO): boolean {
+  return selectionKey(r) === activeKey.value
+}
+
+/** 只认用户实际点中的「账号 + 会话」；绝不按同名会话的第一行猜发送账号。 */
+const myAccount = computed(() => activeAccount.value)
 const myWxid = computed(() => {
   const hit = accounts.value.find((a) => a.account === myAccount.value)
   return hit?.wxid || ''
@@ -291,53 +299,63 @@ const viewRows = computed(() => {
   const kw = search.value.trim().toLowerCase()
   if (!kw) return rows.value
   return rows.value.filter((r) => {
-    const hay = [r.username, r.display_name, r.last_body, nameMap.value[r.username]]
+    const hay = [r.username, r.display_name, r.last_body, dispAt(r.username, rowAccount(r))]
     return hay.some((x) => (x || '').toLowerCase().includes(kw))
   })
 })
 
-const activeChat = ref('')
 const activeChatIsGroup = computed(() => activeChat.value.endsWith('@chatroom'))
 const activeChatCount = computed(() =>
-  Number(rows.value.find((r) => r.username === activeChat.value)?.message_count ?? 0))
+  Number(rows.value.find((r) => selectionKey(r) === activeKey.value)?.message_count ?? 0))
 
 /** chat.list 的查询条件（列表加载与实时刷新共用同一份）。 */
-function chatListData(p: number) {
+function chatListData(p: number, scope = account.value) {
   return {
     page: p, page_size: PAGE_SIZE,
-    ...(account.value !== ALL_ACCOUNTS ? { account: account.value } : {}),
+    ...(scope ? { account: scope } : {}),
     ...(chatKind.value === 'group' ? { is_group: true } : {}),
     ...(chatKind.value === 'direct' ? { is_group: false } : {}),
   }
 }
 
+let chatSeq = 0
+let msgSeq = 0
+let contactSeq = 0
+let detailSeq = 0
+let nameEpoch = 0
+
 async function loadChats() {
+  const mine = ++chatSeq
+  const scope = account.value
+  const requestedPage = page.value
   listLoading.value = true
   try {
-    const data = await requestData<PageVO<ChatRowVO>>('chat.list', chatListData(page.value))
-    rows.value = page.value === 1 ? (data.list ?? []) : [...rows.value, ...(data.list ?? [])]
-    hasMoreChats.value = page.value * PAGE_SIZE < Number(data.total)
-    // 顺带预取显示名（会话行 + 摘要发送者），nameMap 命中即免逐个查
-    const users = new Set<string>()
+    const data = await requestData<PageVO<ChatRowVO>>('chat.list', chatListData(requestedPage, scope))
+    if (mine !== chatSeq || scope !== account.value) return
+    setRows(requestedPage === 1 ? (data.list ?? []) : [...rows.value, ...(data.list ?? [])])
+    hasMoreChats.value = requestedPage * PAGE_SIZE < Number(data.total)
+    // 显示名也按账号缓存；全部账号下同一会话的不同账号分别解析。
+    const refs = new Map<string, { username: string; account: string }>()
     data.list.forEach((r) => {
-      users.add(r.username)
-      if (r.last_sender_username) users.add(r.last_sender_username)
+      const rowScope = r.account || scope || ''
+      refs.set(scopedKey(rowScope, r.username), { username: r.username, account: rowScope })
+      if (r.last_sender_username) {
+        refs.set(scopedKey(rowScope, r.last_sender_username), { username: r.last_sender_username, account: rowScope })
+      }
     })
-    prefetchNames([...users])
-    // 切筛选/账号后，当前会话若不在新列表里：回落到首个会话，避免右侧停留在一个
-    // 列表中已不可见（也就无法取消选中）的会话上
-    if (!rows.value.some((r) => r.username === activeChat.value)) {
+    prefetchNameRefs([...refs.values()])
+    if (!rows.value.some((r) => selectionKey(r) === activeKey.value)) {
       if (rows.value.length) selectChat(rows.value[0])
       else {
-        // echoes/drafts 按 chat 键隔离，保留（切回来仍能看到待回执的发送回显）
         activeChat.value = ''
+        activeAccount.value = ''
         msgs.value = []
       }
     }
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === chatSeq) ElMessage.error(errorText(e))
   } finally {
-    listLoading.value = false
+    if (mine === chatSeq) listLoading.value = false
   }
 }
 
@@ -345,6 +363,34 @@ function reload() {
   page.value = 1
   hasMoreChats.value = true
   loadChats()
+}
+
+function onAccountChange() {
+  // 用户名相同也不代表同一选择：作废旧请求，保留各账号自己的草稿/回显但绝不在新视图复用。
+  msgSeq++
+  contactSeq++
+  detailSeq++
+  nameEpoch++
+  if (nameRetryTimer) { clearTimeout(nameRetryTimer); nameRetryTimer = null }
+  activeChat.value = ''
+  activeAccount.value = ''
+  rows.value = []
+  msgs.value = []
+  msgCursor.value = ''
+  hasMoreMsgs.value = true
+  msgLoading.value = false
+  olderBusy.value = false
+  liveDuringLoad = false
+  detailLoading.value = false
+  nameMap.value = {}
+  avatarMap.value = {}
+  rowNames.value = {}
+  fetchedUsers.clear()
+  nameRetries.clear()
+  contactOpen.value = false
+  detailOpen.value = false
+  msgDlgOpen.value = false
+  reload()
 }
 
 function onSessScroll(e: Event) {
@@ -359,71 +405,121 @@ function onSessScroll(e: Event) {
 
 const nameMap = ref<Record<string, string>>({})
 const avatarMap = ref<Record<string, string>>({})
-/** 已经解析过的用户名（查到、或确认通讯录里没有，都算）：待重试的也留在里面，页面再触发时不会重复请求。 */
+/** 缓存键包含账号；同名联系人在不同账号下可以有不同昵称、备注和头像。 */
 const fetchedUsers = new Set<string>()
-/** 一条 contact.list 最多带多少个用户名（服务端上限 200）。 */
 const NAME_BATCH = 200
-/** 单个用户名的位数上限（同服务端；超长的那一个会让整批回 10102）。 */
 const NAME_MAX_LEN = 64
-/** 被限流 / 传输失败后最多定时重试几次；回执文案里没带秒数时按这个退避。 */
 const NAME_RETRY_MAX = 4
 const NAME_RETRY_BACKOFF = [3000, 8000, 16000, 30000]
-const nameRetries = new Map<string, number>()
+interface NameRef { username: string; account: string }
+interface NameRetry extends NameRef { count: number }
+interface NameBatch { refs: NameRef[]; account: string; epoch: number }
+const nameRetries = new Map<string, NameRetry>()
 let nameRetryTimer: ReturnType<typeof setTimeout> | null = null
 
-function dispName(u?: string | null): string {
+/** 会话行自带的显示名也按账号保存，通讯录里查不到时用它兜底。 */
+const rowNames = ref<Record<string, string>>({})
+
+function currentNameScope(): string {
+  return activeAccount.value || account.value || ''
+}
+
+function setRows(list: ChatRowVO[]) {
+  rows.value = list
+  for (const r of list) {
+    const key = scopedKey(rowAccount(r), r.username)
+    if (r.display_name && !rowNames.value[key]) rowNames.value[key] = r.display_name
+  }
+}
+
+function dispAt(u?: string | null, scope = currentNameScope()): string {
   if (!u) return ''
-  return nameMap.value[u] || u
+  const key = scopedKey(scope, u)
+  return nameMap.value[key] || rowNames.value[key] || u
+}
+function dispName(u?: string | null): string {
+  return dispAt(u, currentNameScope())
+}
+function avatarAt(u?: string | null, scope = currentNameScope()): string {
+  return (u && avatarMap.value[scopedKey(scope, u)]) || ''
 }
 function avatarOf(u?: string | null): string {
-  return (u && avatarMap.value[u]) || ''
+  return avatarAt(u, currentNameScope())
 }
 
 /**
- * 解析一批用户名的显示名与头像：一条 contact.list 带一批用户名（精确匹配，每个用户名至多回一行），几批合成一次推送。
- * 不能一个用户名发一条——WebSocket 上按主体限流，每类消息每分钟 120 次，一页 50 个会话就是四五十条，翻两页就超了。
- * 回执不是成功的那一批：限流（子码 RATE_LIMITED）与传输层失败（code < 0）过一会儿再试，等多久优先看回执文案里的
- * 「请 N 秒后重试」；其余失败码重试也一样，直接回退 wxid。
+ * 多账号也合并成一次 pushAll：每批最多 200 个同名空间内的用户名，且请求带自己的 account。
+ * 切账号用 epoch 作废旧回包；限流重试记录同样按「账号 + 用户名」隔离。
  */
-async function prefetchNames(users: string[], retrying = false) {
-  const todo = [...new Set(users.filter((u) => u && u.length <= NAME_MAX_LEN && (retrying || !fetchedUsers.has(u))))]
-  if (!todo.length) return
-  todo.forEach((u) => fetchedUsers.add(u))
-  const batches: string[][] = []
-  for (let i = 0; i < todo.length; i += NAME_BATCH) batches.push(todo.slice(i, i + NAME_BATCH))
+function prefetchNames(users: string[], retrying = false, scope = currentNameScope()) {
+  return prefetchNameRefs(users.filter(Boolean).map((username) => ({ username, account: scope })), retrying)
+}
+
+async function prefetchNameRefs(refs: NameRef[], retrying = false) {
+  const epoch = nameEpoch
+  const unique = new Map<string, NameRef>()
+  for (const ref of refs) {
+    const key = scopedKey(ref.account, ref.username)
+    if (ref.username && ref.username.length <= NAME_MAX_LEN && (retrying || !fetchedUsers.has(key))) {
+      unique.set(key, ref)
+    }
+  }
+  if (!unique.size) return
+  const byAccount = new Map<string, NameRef[]>()
+  for (const ref of unique.values()) {
+    fetchedUsers.add(scopedKey(ref.account, ref.username))
+    const list = byAccount.get(ref.account) ?? []
+    list.push(ref)
+    byAccount.set(ref.account, list)
+  }
+  const batches: NameBatch[] = []
+  for (const [account, list] of byAccount) {
+    for (let i = 0; i < list.length; i += NAME_BATCH) {
+      batches.push({ refs: list.slice(i, i + NAME_BATCH), account, epoch })
+    }
+  }
   let replies: Envelope[]
   try {
-    replies = await pushAll(...batches.map((batch) => ({ type: 'contact.list', data: { usernames: batch, page_size: NAME_BATCH } })))
+    replies = await pushAll(...batches.map((batch) => ({
+      type: 'contact.list',
+      data: {
+        usernames: batch.refs.map((r) => r.username), page_size: NAME_BATCH,
+        ...(batch.account ? { account: batch.account } : {}),
+      },
+    })))
   } catch {
-    replies = batches.map(() => ({ type: 'contact.list', code: -1 }) as Envelope)   // 连接断了且 HTTP 回退也没成
+    replies = batches.map(() => ({ type: 'contact.list', code: -1 }) as Envelope)
   }
+  if (epoch !== nameEpoch) return
   batches.forEach((batch, k) => applyNames(batch, replies[k]))
 }
 
-function applyNames(batch: string[], reply?: Envelope) {
+function applyNames(batch: NameBatch, reply?: Envelope) {
+  const keys = batch.refs.map((r) => scopedKey(r.account, r.username))
   if (reply?.code === 0) {
-    // 这一批都问出了结果：查到的记下名字，没回行的就是通讯录里没有（留在 fetchedUsers 里当反缓存）
-    batch.forEach((u) => nameRetries.delete(u))
+    keys.forEach((key) => nameRetries.delete(key))
     const list = (reply.data as PageVO<ContactRowVO> | null)?.list ?? []
     list.forEach((c) => {
-      if (!batch.includes(c.username)) return
-      nameMap.value[c.username] = c.remark || c.nick_name || c.username
-      if (c.big_head_url) avatarMap.value[c.username] = c.big_head_url
+      const at = batch.refs.findIndex((r) => r.username === c.username)
+      if (at < 0) return
+      const key = keys[at]
+      nameMap.value[key] = c.remark || c.nick_name || c.username
+      if (c.big_head_url) avatarMap.value[key] = c.big_head_url
     })
     return
   }
   const retryable = !reply || (reply.code ?? 0) < 0 || Boolean(reply.error?.some((e) => e.code === 'RATE_LIMITED'))
   if (!retryable) return
   let pending = false
-  batch.forEach((u) => {
-    const n = (nameRetries.get(u) ?? 0) + 1
+  batch.refs.forEach((ref, i) => {
+    const key = keys[i]
+    const n = (nameRetries.get(key)?.count ?? 0) + 1
     if (n > NAME_RETRY_MAX) {
-      // 定时重试到此为止：下次页面自己触发（翻页、来新消息）时再试
-      fetchedUsers.delete(u)
-      nameRetries.delete(u)
+      fetchedUsers.delete(key)
+      nameRetries.delete(key)
       return
     }
-    nameRetries.set(u, n)
+    nameRetries.set(key, { ...ref, count: n })
     pending = true
   })
   if (pending) scheduleNameRetry(reply)
@@ -431,13 +527,15 @@ function applyNames(batch: string[], reply?: Envelope) {
 
 function scheduleNameRetry(reply?: Envelope) {
   const hinted = Number((reply?.message || '').match(/(\d+)\s*秒/)?.[1] || 0)
-  const attempt = Math.min(...[...nameRetries.values()])
+  const attempt = Math.min(...[...nameRetries.values()].map((r) => r.count))
   const delay = hinted > 0 ? Math.min(hinted * 1000 + 500, 65_000)
     : NAME_RETRY_BACKOFF[Math.min(attempt, NAME_RETRY_BACKOFF.length) - 1]
   if (nameRetryTimer) clearTimeout(nameRetryTimer)
+  const epoch = nameEpoch
   nameRetryTimer = setTimeout(async () => {
     nameRetryTimer = null
-    await prefetchNames([...nameRetries.keys()], true)
+    if (epoch !== nameEpoch) return
+    await prefetchNameRefs([...nameRetries.values()].map(({ username, account }) => ({ username, account })), true)
   }, delay)
 }
 
@@ -467,32 +565,35 @@ function timeOf(m: MessageRowVO): number {
 async function loadMsgs(reset: boolean) {
   const chat = activeChat.value
   if (!chat) return
+  const mine = ++msgSeq
+  const selection = activeKey.value
+  const scope = activeAccount.value
+  const cursor = reset ? '' : msgCursor.value
   msgLoading.value = true
+  if (reset) olderBusy.value = false
   try {
     const data = await requestData<CursorPageVO<MessageRowVO>>('message.list', {
       chat_username: chat, limit: 50,
-      ...(!reset && msgCursor.value ? { cursor: msgCursor.value } : {}),
+      ...(scope ? { account: scope } : {}),
+      ...(!reset && cursor ? { cursor } : {}),
     })
-    if (chat !== activeChat.value) return
+    if (mine !== msgSeq || selection !== activeKey.value) return
     msgs.value = reset ? (data.list ?? []) : [...(data.list ?? []), ...msgs.value]
     msgCursor.value = data.next_cursor || ''
     hasMoreMsgs.value = Boolean(data.has_more)
     if (reset) {
       const users = new Set<string>()
       ;(data.list ?? []).forEach((m) => m.sender_username && users.add(m.sender_username))
-      prefetchNames([...users])
+      prefetchNames([...users], false, scope)
       await nextTick()
-      if (chat !== activeChat.value) return
+      if (mine !== msgSeq || selection !== activeKey.value) return
       const el = chatEl.value
       if (el) el.scrollTop = el.scrollHeight
-      // 手机单栏：这一批是在聊天区藏着的时候加载的（进页面时默认选中首个会话，列表在前、聊天区 display:none，
-      // 量不到高度，上面那句落了空）——记下来，等聊天区露面再贴底，否则点进去停在最早的几条上
       if (!showChat.value) pinOnShow = true
     }
   } catch (e) {
-    if (chat !== activeChat.value) return
+    if (mine !== msgSeq || selection !== activeKey.value) return
     if (e instanceof ApiError && e.code === 10400) {
-      // 会话里还没有任何消息（例如深链进一个刚建、尚无消息的会话）：按空会话展示，不弹错误
       if (reset) msgs.value = []
       msgCursor.value = ''
       hasMoreMsgs.value = false
@@ -500,10 +601,12 @@ async function loadMsgs(reset: boolean) {
     }
     ElMessage.error(errorText(e))
   } finally {
-    if (chat === activeChat.value) msgLoading.value = false
-    if (liveDuringLoad) {
-      liveDuringLoad = false
-      loadMsgs(true)
+    if (mine === msgSeq) {
+      msgLoading.value = false
+      if (liveDuringLoad) {
+        liveDuringLoad = false
+        loadMsgs(true)
+      }
     }
   }
 }
@@ -511,6 +614,7 @@ async function loadMsgs(reset: boolean) {
 function reloadMsgs() {
   msgCursor.value = ''
   hasMoreMsgs.value = true
+  olderBusy.value = false
   loadMsgs(true)
 }
 
@@ -519,22 +623,28 @@ async function loadOlder() {
   const el = chatEl.value
   const oldH = el ? el.scrollHeight : 0
   const oldTop = el ? el.scrollTop : 0
+  const mine = ++msgSeq
+  const selection = activeKey.value
+  const scope = activeAccount.value
   const chat = activeChat.value
+  const cursor = msgCursor.value
   olderBusy.value = true
   try {
     const data = await requestData<CursorPageVO<MessageRowVO>>('message.list',
-      { chat_username: chat, limit: 50, cursor: msgCursor.value })
-    if (chat !== activeChat.value) return            // 期间切换了会话：这次的结果作废
+      { chat_username: chat, limit: 50, cursor,
+        ...(scope ? { account: scope } : {}) })
+    if (mine !== msgSeq || selection !== activeKey.value) return
     msgs.value = [...(data.list ?? []), ...msgs.value]
     msgCursor.value = data.next_cursor || ''
     hasMoreMsgs.value = Boolean(data.has_more)
     await nextTick()
+    if (mine !== msgSeq || selection !== activeKey.value) return
     const e2 = chatEl.value
-    if (e2) e2.scrollTop = e2.scrollHeight - oldH + oldTop   // 锚点行视觉不动
+    if (e2) e2.scrollTop = e2.scrollHeight - oldH + oldTop
   } catch {
-    hasMoreMsgs.value = false   // 失败锁定，避免滚动风暴反复重试
+    if (mine === msgSeq) hasMoreMsgs.value = false
   } finally {
-    olderBusy.value = false
+    if (mine === msgSeq) olderBusy.value = false
   }
 }
 
@@ -568,7 +678,7 @@ const showList = computed(() => !isMobile.value || mobilePane.value === 'list')
 const showChat = computed(() => !isMobile.value || mobilePane.value === 'chat')
 let pinOnShow = false
 let savedListTop = 0
-let savedChat: { chat: string; top: number } | null = null
+let savedChat: { key: string; top: number } | null = null
 watch(showList, (shown) => {
   if (!shown) {
     if (listEl.value) savedListTop = listEl.value.scrollTop      // 回调先于 DOM 更新：此刻还量得到
@@ -579,7 +689,7 @@ watch(showList, (shown) => {
 watch(showChat, (shown) => {
   if (!shown) {
     const el = chatEl.value
-    if (el && activeChat.value) savedChat = { chat: activeChat.value, top: el.scrollTop }
+    if (el && activeChat.value) savedChat = { key: activeKey.value, top: el.scrollTop }
     return
   }
   nextTick(() => {
@@ -588,7 +698,7 @@ watch(showChat, (shown) => {
     if (pinOnShow) {                              // 藏着的时候加载 / 来了新消息：露面就贴到最新一条
       pinOnShow = false
       el.scrollTop = el.scrollHeight
-    } else if (savedChat && savedChat.chat === activeChat.value) {
+    } else if (savedChat && savedChat.key === activeKey.value) {
       el.scrollTop = savedChat.top                // 同一个会话：接着刚才读到的地方
     }
   })
@@ -613,16 +723,17 @@ function onSessKey(e: KeyboardEvent, r: ChatRowVO) {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   e.preventDefault()
   const rows = viewRows.value
-  const next = rows[rows.findIndex((x) => x.username === r.username) + (e.key === 'ArrowDown' ? 1 : -1)]
+  const next = rows[rows.findIndex((x) => selectionKey(x) === selectionKey(r)) + (e.key === 'ArrowDown' ? 1 : -1)]
   if (!next) return
   openChat(next)
-  nextTick(() => listEl.value
-    ?.querySelector<HTMLElement>(`.sess-item[data-user="${CSS.escape(next.username)}"]`)?.focus())
+  const key = selectionKey(next)
+  nextTick(() => [...(listEl.value?.querySelectorAll<HTMLElement>('.sess-item') ?? [])]
+    .find((el) => el.dataset.chatKey === key)?.focus())
 }
 
 /** 列表里唯一的一个 Tab 落点：当前会话那一行；当前会话被搜索 / 筛选掉掉出列表时给第一行。 */
-const tabStopChat = computed(() => viewRows.value.some((r) => r.username === activeChat.value)
-  ? activeChat.value : (viewRows.value[0]?.username ?? null))
+const tabStopKey = computed(() => viewRows.value.some((r) => selectionKey(r) === activeKey.value)
+  ? activeKey.value : (viewRows.value[0] ? selectionKey(viewRows.value[0]) : null))
 
 /** 消息区的键盘操作：↑ / ↓ 在气泡之间移动焦点（气泡不在 Tab 序列里，Tab 从消息区一步到输入框）；
  *  ← / → 把焦点交给这一条的发送者头像（同样不在 Tab 序列里），回车打开联系人名片，Tab 再往下走。 */
@@ -646,11 +757,21 @@ function onChatKey(e: KeyboardEvent) {
 }
 
 function selectChat(r: ChatRowVO) {
-  if (r.username === activeChat.value && msgs.value.length) return
+  const key = selectionKey(r)
+  if (key === activeKey.value && (msgs.value.length || msgLoading.value)) return
+  msgSeq++
+  contactSeq++
+  detailSeq++
+  liveDuringLoad = false
+  activeAccount.value = rowAccount(r)
   activeChat.value = r.username
   msgs.value = []
   msgCursor.value = ''
   hasMoreMsgs.value = true
+  olderBusy.value = false
+  detailOpen.value = false
+  contactOpen.value = false
+  msgDlgOpen.value = false
   loadMsgs(true)
 }
 
@@ -707,7 +828,7 @@ function oneLine(s?: string | null): string {
 function sessSummary(r: ChatRowVO): string {
   const text = bubblePreview(r.last_type_code, r.last_body)
   if (r.is_group && r.last_sender_username) {
-    return dispName(r.last_sender_username) + ': ' + text
+    return dispAt(r.last_sender_username, rowAccount(r)) + ': ' + text
   }
   return text
 }
@@ -881,56 +1002,71 @@ function copyBody() {
 
 const contactOpen = ref(false)
 const contactInfo = ref<ContactRowVO | null>(null)
-function openContact(u?: string | null) {
+async function openContact(u?: string | null) {
   if (!u) return
-  const data = { username: u, nick_name: nameMap.value[u] !== u ? nameMap.value[u] : undefined,
-                 big_head_url: avatarMap.value[u] } as ContactRowVO
-  contactInfo.value = data
+  const mine = ++contactSeq
+  const scope = currentNameScope()
+  const key = scopedKey(scope, u)
+  contactInfo.value = { username: u, nick_name: nameMap.value[key] !== u ? nameMap.value[key] : undefined,
+    big_head_url: avatarMap.value[key] }
   contactOpen.value = true
-  // 异步补全（命中缓存时只是确认）
-  requestData<PageVO<ContactRowVO>>('contact.list', { username: u, page_size: 1 })
-    .then((p) => {
-      const c = p.list.find((x) => x.username === u)
-      if (c && contactOpen.value) contactInfo.value = c
-      if (c) {
-        nameMap.value[u] = c.remark || c.nick_name || u
-        if (c.big_head_url) avatarMap.value[u] = c.big_head_url
-      }
+  try {
+    const p = await requestData<PageVO<ContactRowVO>>('contact.list', {
+      username: u, page_size: 1, ...(scope ? { account: scope } : {}),
     })
-    .catch(() => { contactInfo.value = { username: u } })
+    if (mine !== contactSeq || !contactOpen.value || contactInfo.value?.username !== u) return
+    const c = p.list.find((x) => x.username === u)
+    if (c) {
+      contactInfo.value = c
+      nameMap.value[key] = c.remark || c.nick_name || u
+      if (c.big_head_url) avatarMap.value[key] = c.big_head_url
+    }
+  } catch {
+    if (mine === contactSeq && contactInfo.value?.username === u) contactInfo.value = { username: u }
+  }
 }
 
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const members = ref<{ member_username: string }[]>([])
 const membersFailed = ref(false)
-function openDetail() {
+async function openDetail() {
   if (!activeChat.value) return
+  const mine = ++detailSeq
+  const selection = activeKey.value
+  const scope = activeAccount.value
+  const group = activeChat.value
   detailOpen.value = true
   members.value = []
   membersFailed.value = false
-  if (!activeChatIsGroup.value) return
+  if (!activeChatIsGroup.value) { detailLoading.value = false; return }
   detailLoading.value = true
-  requestData<PageVO<{ member_username: string }>>('group_member.list',
-    { group_username: activeChat.value, union: true, page_size: 10 })
-    .then((p) => {
-      members.value = p.list ?? []
-      prefetchNames(members.value.map((m) => m.member_username))
+  try {
+    const p = await requestData<PageVO<{ member_username: string }>>('group_member.list', {
+      group_username: group, union: !scope, page_size: 10,
+      ...(scope ? { account: scope } : {}),
     })
-    .catch(() => { membersFailed.value = true })
-    .finally(() => { detailLoading.value = false })
+    if (mine !== detailSeq || !detailOpen.value || selection !== activeKey.value) return
+    members.value = p.list ?? []
+    prefetchNames(members.value.map((m) => m.member_username), false, scope)
+  } catch {
+    if (mine === detailSeq) membersFailed.value = true
+  } finally {
+    if (mine === detailSeq) detailLoading.value = false
+  }
 }
 
 /* ================= 发送（SEND_MESSAGE 任务，OCR 由 wxbot-helper 执行） ================= */
 
-interface EchoRow { id: number; chat: string; text: string; ok: boolean; note: string; status?: string }
+interface EchoRow { id: number; key: string; chat: string; account: string; text: string; ok: boolean; note: string; status?: string }
 const echoes = ref<EchoRow[]>([])
-const echoesOfChat = computed(() => echoes.value.filter((e) => e.chat === activeChat.value))
+const echoesOfChat = computed(() => echoes.value.filter((e) => e.key === activeKey.value))
 
+/** 草稿按「账号 + 会话」隔离；切换后既看不到旧草稿，也不会被旧发送回包清掉。 */
 const drafts = ref<Record<string, string>>({})
 const draft = computed({
-  get: () => drafts.value[activeChat.value] || '',
-  set: (v: string) => { drafts.value[activeChat.value] = v },
+  get: () => drafts.value[activeKey.value] || '',
+  set: (v: string) => { drafts.value[activeKey.value] = v },
 })
 const sendBusy = ref(false)
 const cmpOn = ref(false)
@@ -939,7 +1075,8 @@ let cmpEndAt = 0
 const sendHint = computed(() => {
   if (!myAccount.value) return t('chatv.pickAccount')
   const to = dispName(activeChat.value) || activeChat.value || '-'
-  return sendBusy.value ? t('chatv.sendingTo', { to }) : t('chatv.sendTo', { to })
+  return sendBusy.value ? t('chatv.sendingTo', { to, account: accountLabel(myAccount.value) })
+    : t('chatv.sendTo', { to, account: accountLabel(myAccount.value) })
 })
 
 function onCmpEnd() {
@@ -958,28 +1095,31 @@ function onDraftEnter(e: KeyboardEvent) {
 
 async function sendDraft() {
   const chat = activeChat.value
-  const text = (drafts.value[chat] || '').trim()
+  const key = activeKey.value
+  const sendAccount = myAccount.value
+  const raw = drafts.value[key] || ''
+  const text = raw.trim()
   if (!chat || !text || sendBusy.value) return
-  if (!myAccount.value) { ElMessage.warning(t('chatv.pickAccount')); return }   // 不知道以谁的身份发：不建任务
+  if (!sendAccount) { ElMessage.warning(t('chatv.pickAccount')); return }
   sendBusy.value = true
   try {
-    // payload 是 JSON 对象（不再双重编码成字符串）；task_id 是字符串，回显行用数字做键
     const { task_id } = await requestData<{ task_id: string }>('task.create', {
       task_type: 'SEND_MESSAGE',
-      account: myAccount.value,
+      account: sendAccount,
       target: chat,
       payload: { chat_username: chat, text },
     })
     echoes.value.push({
-      id: Number(task_id), chat, text, ok: true, status: 'PENDING',
+      id: Number(task_id), key, chat, account: sendAccount, text, ok: true, status: 'PENDING',
       note: t('chatv.sentAsEcho', { id: task_id }),
     })
-    drafts.value[chat] = ''
+    // 只清这次实际发出的原文；用户在请求在途时继续编辑的内容必须保留。
+    if (drafts.value[key] === raw) drafts.value[key] = ''
     await nextTick()
-    scrollBottom()
+    if (key === activeKey.value) scrollBottom()
   } catch (e) {
     echoes.value.push({
-      id: Date.now(), chat, text, ok: false,
+      id: Date.now(), key, chat, account: sendAccount, text, ok: false,
       note: t('chatv.sendFail', { msg: errorText(e) }),
     })
   } finally {
@@ -992,6 +1132,7 @@ async function sendDraft() {
 /** message.created 的消息体（同 delivery.dispatch 的 message）。 */
 interface LiveMessage {
   id?: string; chat_username?: string; sender_username?: string
+  source_accounts?: string[]
   type_code?: string | null; type_name?: string | null; body?: string | null
   create_time?: string | null; create_time_raw?: string | number | null; is_revoked?: boolean
 }
@@ -1017,19 +1158,27 @@ function appendLive(list: LiveMessage[]) {
 
 /** 实时刷新会话列表：重取已装载的各页（一次推送）并原位替换，不改变当前选中的会话。 */
 async function refreshSessions() {
-  if (refreshing) return
+  if (refreshing || listLoading.value) return
   if (!rows.value.length) {
-    reload()            // 列表本来是空的：来了第一条消息，按首次加载处理（会自动选中它）
+    reload()
     return
   }
+  const mine = ++chatSeq
+  const scope = account.value
+  const requestedPage = page.value
   refreshing = true
   try {
     const pages = await requestDataAll<PageVO<ChatRowVO>[]>(
-      Array.from({ length: page.value }, (_, k) => ({ type: 'chat.list', data: chatListData(k + 1) })))
-    rows.value = pages.flatMap((p) => p.list ?? [])
-    hasMoreChats.value = page.value * PAGE_SIZE < Number(pages[pages.length - 1]?.total ?? 0)
-    // 新顶上来的会话 / 摘要发送者可能是没见过的用户名（多半已缓存，有新面孔才发一条）
-    prefetchNames(rows.value.flatMap((r) => [r.username, r.last_sender_username || '']))
+      Array.from({ length: requestedPage }, (_, k) => ({ type: 'chat.list', data: chatListData(k + 1, scope) })))
+    if (mine !== chatSeq || scope !== account.value) return
+    setRows(pages.flatMap((p) => p.list ?? []))
+    hasMoreChats.value = requestedPage * PAGE_SIZE < Number(pages[pages.length - 1]?.total ?? 0)
+    const refs = rows.value.flatMap((r) => {
+      const rowScope = r.account || scope || ''
+      return [r.username, r.last_sender_username || ''].filter(Boolean)
+        .map((username) => ({ username, account: rowScope }))
+    })
+    prefetchNameRefs(refs)
   } catch { /* 静默：下一次事件再试 */ } finally { refreshing = false }
 }
 
@@ -1046,7 +1195,8 @@ function onLiveEvents(events: Envelope[]) {
   }
 
   // 当前会话的新消息
-  const mine = created.filter((m) => m.chat_username === activeChat.value)
+  const mine = created.filter((m) => m.chat_username === activeChat.value
+    && (!activeAccount.value || Boolean(m.source_accounts?.includes(activeAccount.value))))
   if (mine.length && msgLoading.value) liveDuringLoad = true    // 正在加载：等这次加载结束再整体重取
   else if (mine.length) appendLive(mine)
 
@@ -1054,7 +1204,7 @@ function onLiveEvents(events: Envelope[]) {
   const synced = mine.filter((m) => myWxid.value && m.sender_username === myWxid.value && (m.body || '').trim())
   if (synced.length) {
     const texts = new Set(synced.map((m) => (m.body as string).trim()))
-    echoes.value = echoes.value.filter((e) => !(e.chat === activeChat.value && texts.has(e.text.trim())))
+    echoes.value = echoes.value.filter((e) => !(e.key === activeKey.value && texts.has(e.text.trim())))
   }
 
   // 发送任务的状态回显：PENDING → DISPATCHED → SUCCEEDED / FAILED / …
@@ -1075,33 +1225,34 @@ onMounted(() => {
   useEvents(['message.created', 'task.changed'], onLiveEvents, 250)
 })
 onUnmounted(() => {
+  chatSeq++
+  msgSeq++
+  contactSeq++
+  detailSeq++
+  nameEpoch++
   if (sessionTimer) clearTimeout(sessionTimer)
   if (nameRetryTimer) clearTimeout(nameRetryTimer)
 })
 
 onMounted(async () => {
-  try {
-    const acc = await requestData<PageVO<AccountVO>>('account.list', { page: 1, page_size: 100 })
-    accounts.value = [...(acc.list ?? [])].sort((a, b) =>
-      (b.last_seen_at || '').localeCompare(a.last_seen_at || ''))
-  } catch { /* 账号列表失败不阻塞会话页（发送时 account 为空会被服务端拒绝） */ }
   await loadChats()
   // 深链 /chats?chat=<username>：自动选中。目标不在首页列表里（很久没动静的会话）时
   // 合成一行置顶，保证深链不会静默失效；无深链时 loadChats 已回落到首个会话
   const q = (route.query.chat as string) || ''
   if (q) {
     mobilePane.value = 'chat'                      // 深链直接落在聊天区（手机单栏时）
-    const hit = rows.value.find((r) => r.username === q)
+    const hit = rows.value.find((r) => r.username === q && (!account.value || rowAccount(r) === account.value))
     if (hit) selectChat(hit)
     else {
-      rows.value = [{ username: q, is_group: q.endsWith('@chatroom') }, ...rows.value]
-      prefetchNames([q])
+      setRows([{ username: q, account: account.value || null,
+        is_group: q.endsWith('@chatroom') } as ChatRowVO, ...rows.value])
+      prefetchNames([q], false, account.value || '')
       selectChat(rows.value[0])
     }
   }
 })
 
-// keep-alive 下切回本页时按需刷新
+// 路由切走再切回时列表若是空的（深链直达又没等到首屏等场景）按需补一次
 watch(() => route.fullPath, () => {
   if (route.path.endsWith('/chats') && !rows.value.length) reload()
 })
@@ -1137,6 +1288,9 @@ watch(() => route.fullPath, () => {
 .sess-bottom { display: flex; margin-top: 3px; }
 .sess-summary { flex: 1; min-width: 0; font-size: 13px; color: var(--app-text-tertiary);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-account { flex: none; max-width: 88px; margin-left: 6px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 11px; color: var(--app-text-quaternary); }
+.sess-item.active .sess-account { color: var(--app-on-primary); }
 .sess-foot { text-align: center; font-size: 12px; color: var(--app-text-quaternary); padding: 8px 0 10px; }
 
 /* ---- 右栏：聊天区 ---- */

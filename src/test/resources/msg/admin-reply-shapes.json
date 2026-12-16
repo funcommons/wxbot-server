@@ -8,7 +8,25 @@
     "last_sync_at" : "null",
     "last_seen_at" : "null",
     "created_at" : "null",
-    "updated_at" : "null"
+    "updated_at" : "null",
+    "online" : "b",
+    "presence" : "s",
+    "presence_expires_at" : "null",
+    "task_state" : "s",
+    "accepting_tasks" : "b",
+    "task_mode" : "null",
+    "task_mode_observed" : "b",
+    "task_types" : [ ],
+    "task_types_declared" : "b",
+    "last_task_poll_at" : "null",
+    "last_task_claim_at" : "null",
+    "db_ok" : "null",
+    "wechat_version" : "null",
+    "db_size_bytes" : "null",
+    "heartbeat_interval_seconds" : "null",
+    "pending_tasks" : "s",
+    "running_tasks" : "s",
+    "dead_tasks" : "s"
   },
   "account.delete" : { },
   "account.get" : {
@@ -20,7 +38,25 @@
     "last_sync_at" : "s",
     "last_seen_at" : "s",
     "created_at" : "s",
-    "updated_at" : "s"
+    "updated_at" : "s",
+    "online" : "b",
+    "presence" : "s",
+    "presence_expires_at" : "s",
+    "task_state" : "s",
+    "accepting_tasks" : "b",
+    "task_mode" : "s",
+    "task_mode_observed" : "b",
+    "task_types" : [ ],
+    "task_types_declared" : "b",
+    "last_task_poll_at" : "s",
+    "last_task_claim_at" : "s",
+    "db_ok" : "null",
+    "wechat_version" : "null",
+    "db_size_bytes" : "null",
+    "heartbeat_interval_seconds" : "null",
+    "pending_tasks" : "s",
+    "running_tasks" : "s",
+    "dead_tasks" : "s"
   },
   "account.list" : {
     "list" : [ {
@@ -32,7 +68,25 @@
       "last_sync_at" : "s",
       "last_seen_at" : "s",
       "created_at" : "s",
-      "updated_at" : "s"
+      "updated_at" : "s",
+      "online" : "b",
+      "presence" : "s",
+      "presence_expires_at" : "s",
+      "task_state" : "s",
+      "accepting_tasks" : "b",
+      "task_mode" : "null",
+      "task_mode_observed" : "b",
+      "task_types" : [ ],
+      "task_types_declared" : "b",
+      "last_task_poll_at" : "null",
+      "last_task_claim_at" : "null",
+      "db_ok" : "null",
+      "wechat_version" : "null",
+      "db_size_bytes" : "null",
+      "heartbeat_interval_seconds" : "null",
+      "pending_tasks" : "s",
+      "running_tasks" : "s",
+      "dead_tasks" : "s"
     } ],
     "total" : "s",
     "page" : "s",
@@ -134,9 +188,21 @@
       "lease_id" : "s",
       "next_attempt_at" : "s",
       "response_code" : "null",
-      "error" : "null",
+      "error" : "s",
       "delivered_at" : "s",
-      "created_at" : "s"
+      "created_at" : "s",
+      "subscription_name" : "s",
+      "consumer_name" : "s",
+      "message" : {
+        "id" : "s",
+        "chat_username" : "s",
+        "is_group" : "b",
+        "type_name" : "s",
+        "sender_username" : "s",
+        "body" : "s",
+        "create_time" : "s"
+      },
+      "source_accounts" : [ "s" ]
     } ],
     "total" : "s",
     "page" : "s",
@@ -148,6 +214,36 @@
   },
   "delivery.requeue_dead" : {
     "requeued" : "n"
+  },
+  "delivery.skip" : {
+    "delivery_id" : "s"
+  },
+  "delivery.skip_pending" : {
+    "skipped" : "n"
+  },
+  "delivery.stats" : {
+    "totals" : {
+      "pending" : "s",
+      "dispatched" : "s",
+      "delivered" : "s",
+      "dead" : "s",
+      "skipped" : "s",
+      "oldest_pending_at" : "s"
+    },
+    "subscriptions" : [ {
+      "subscription_id" : "s",
+      "name" : "s",
+      "enabled" : "n",
+      "delivery_mode" : "s",
+      "consumer_id" : "s",
+      "consumer_name" : "s",
+      "pending" : "s",
+      "dispatched" : "s",
+      "delivered" : "s",
+      "dead" : "s",
+      "skipped" : "s",
+      "last_delivery_at" : "s"
+    } ]
   },
   "group_member.list" : {
     "list" : [ {
@@ -253,7 +349,7 @@
       "server_id" : "s",
       "server_id_raw" : "null",
       "sender_username" : "s",
-      "sender_source" : "s",
+      "sender_source" : "null",
       "type_code" : "s",
       "type_name" : "s",
       "create_time" : "s",
@@ -445,6 +541,18 @@
     "page" : "s",
     "page_size" : "s",
     "has_more" : "b"
+  },
+  "subscription.preview" : {
+    "scoped" : "b",
+    "total" : "n",
+    "truncated" : "b",
+    "list" : [ {
+      "username" : "s",
+      "is_group" : "b",
+      "name" : "s",
+      "remark" : "null",
+      "matched_by" : "s"
+    } ]
   },
   "subscription.update" : {
     "id" : "s",

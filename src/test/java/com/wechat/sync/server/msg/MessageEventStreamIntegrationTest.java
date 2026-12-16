@@ -69,7 +69,10 @@ class MessageEventStreamIntegrationTest extends MessageIntegrationSupport {
                 report(client.account(), chat, localId + 1, "history", now - 3 * 86400L));
         pushData(client.bearer(), "message.report", report(client.account(), chat, localId, "fresh", now));
 
-        List<JsonNode> events = eventsAfter(cursor);
+        // 只核对本测试会话的 message.created；真实全局订阅产生的 delivery.changed 不属于这个断言。
+        List<JsonNode> events = eventsAfter(cursor).stream()
+                .filter(e -> "message.created".equals(e.path("type").asText())
+                        && chat.equals(e.path("data").path("chat_username").asText())).toList();
 
         assertThat(types(events)).containsExactly("message.created");
         JsonNode event = events.get(0);
@@ -81,12 +84,13 @@ class MessageEventStreamIntegrationTest extends MessageIntegrationSupport {
         assertThat(event.has("code")).isFalse();
         assertThat(event.has("message")).isFalse();
         assertThat(event.has("trace_id")).as("事件没有请求上下文，不带 trace_id").isFalse();
-        // data 同 delivery.dispatch.data.message（会话页实时追加用的消息摘要）
+        // data 的消息字段同 delivery.dispatch.data.message，另带来源账号供聊天页隔离同名会话
         JsonNode data = event.path("data");
         assertThat(data.path("id").asText()).isEqualTo(freshMessageId);
         assertThat(data.path("chat_username").asText()).isEqualTo(chat);
         assertThat(data.path("body").asText()).isEqualTo("fresh");
         assertThat(data.path("sender_username").asText()).isEqualTo(client.account());
+        assertThat(data.path("source_accounts")).extracting(JsonNode::asText).containsExactly(client.account());
     }
 
     @Test

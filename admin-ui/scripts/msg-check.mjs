@@ -9,8 +9,9 @@
 //      第一条 contact.list 被限流（页面里模拟 10500）时先回退 wxid、不报错、不重发，等够了再补齐；
 //   8. 概览取不到数时的样子（页面里模拟 10900）：首屏取不到 → 原地说明 + 重试，不摆 0 和空表；
 //      只有入库趋势那一条取不到 → 其余照常；再重试 → 图出来；
-//   9. --with-limit：真把限流额度打满再走一遍第 7 项的最后一步（约多 70 秒）。放在最后：打满之后 contact.list
-//      的额度要再过近一分钟才恢复，排在它后面的探针会被真限流误伤。
+//   9. --with-limit：真把限流额度打满再走一遍第 7 项的最后一步（约多 70 秒；窗口里压着一分钟内别的探针留下的旧请求时，
+//      先等最旧的一批出窗再打满，最多三次，最多再多半分钟）。放在最后：打满之后 contact.list 的额度要再过近一分钟才恢复，
+//      排在它后面的探针会被真限流误伤。
 // 任一项不通过 → exit 1。依赖 devDependency puppeteer-core + 本机 Chrome。
 // 测试数据统一带 msge2e_ 前缀（账号 / 会话 / 消费者 / 任务），结束时通过接口删除账号与消费者；
 // 消息与任务没有删除接口，要清库里的行用 scripts/msg-check-cleanup.sql（只按这些前缀删）。
@@ -218,7 +219,7 @@ try {
 
   // 4) 全站巡览：没有旧 REST 调用、没有报错
   const tourBefore = http.length
-  for (const p of ['/chats', '/subscriptions', '/consumers', '/tokens', '/tasks', '/messages', '/contacts']) {
+  for (const p of ['/chats', '/subscriptions', '/records', '/consumers', '/tokens', '/tasks', '/messages', '/contacts']) {
     await inApp(p)
   }
   const legacy = http.slice(tourBefore).filter((h) =>
@@ -576,17 +577,33 @@ try {
         socket.addEventListener('open', () => exchange(frameOf('session.open', { token: TOKEN })).then(resolveOpen, reject),
           { once: true })
       })
-      const codes = []
-      let denied = null
-      for (let i = 0; i < 130; i++) {
-        denied = await exchange(frameOf('contact.list', { usernames: ['wxid_msge2e_nobody'], page_size: 1 }))
-        if (denied.code === 10500) break
-        codes.push(denied.code)
+      /** 一直发到被拒为止：返回被拒前成功的条数、被拒的那条回执、提示里的「几秒后重试」。 */
+      const fill = async () => {
+        const ok = []
+        let denied = null
+        for (let i = 0; i < 130; i++) {
+          denied = await exchange(frameOf('contact.list', { usernames: ['wxid_msge2e_nobody'], page_size: 1 }))
+          if (denied.code === 10500) break
+          ok.push(denied.code)
+        }
+        const waitSeconds = Number((denied?.message || '').match(/(\d+)\s*秒/)?.[1] || 60)
+        return { ok, denied, waitSeconds }
       }
+      let filled = await fill()
+      let refills = 0
+      // 滑动窗口里可能还压着一分钟内别的探针留下的旧请求：打满时离它们出窗也许只剩一两秒，聊天页还没打开额度就恢复了
+      // （2026-12-15 实测：提示「请 1 秒后重试」，页面那一条没被拒，后面两项假失败）。所以提示不足 10 秒时，等最旧的
+      // 那一批出窗再打满；旧请求若是分几批落进来的就再来（最多三次）——最后窗口里最旧的是刚才自己发的，余量充足。
+      while (filled.denied?.code === 10500 && filled.waitSeconds < 10 && refills < 3) {
+        refills += 1
+        await sleep((filled.waitSeconds + 1) * 1000)
+        filled = await fill()
+      }
+      if (refills) console.log(`      （打满时窗口里压着旧请求：等它们出窗后又打满了 ${refills} 次）`)
+      const { ok: codes, denied, waitSeconds } = filled
       socket.close(1000)
       check(denied?.code === 10500 && denied.error?.[0]?.code === 'RATE_LIMITED' && /请 \d+ 秒后重试/.test(denied.message || ''),
         `额度打满：连发 ${codes.length + 1} 条后服务端回 10500（子码 RATE_LIMITED：「${denied?.message}」）`)
-      const waitSeconds = Number((denied?.message || '').match(/(\d+)\s*秒/)?.[1] || 60)
 
       // 打开聊天页：第一条 contact.list 真被拒。连接还没建好时它会走 HTTP（回环地址不限流），那样就重开一次
       mark = { http: http.length, ws: sent.length }

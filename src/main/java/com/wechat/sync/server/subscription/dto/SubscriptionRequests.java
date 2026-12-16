@@ -27,13 +27,26 @@ public final class SubscriptionRequests {
                                             Integer maxAttempts, Integer backoffBaseSeconds) {
     }
 
-    /** {@code subscription.update} 入参：null = 不改；刻意不含 filter（订阅条件不可变，§2.2）。 */
-    public record SubscriptionUpdateRequest(Integer enabled, String webhookUrl, String orderMode,
+    /**
+     * {@code subscription.update} 入参：null = 不改。v1.2.0 起可以改名称（{@code name}，空串 = 清掉）、
+     * 改条件（{@code filter}，整份替换）、换投递形式（{@code deliveryMode}）——管理台的「编辑订阅」；
+     * v1.1 及以前这三项不可改（改条件 = 删旧建新）。消费者不可换：投递行上的 consumer_id 是入队时的快照。
+     * {@code webhookUrl} 给空串 = 清掉订阅级地址、回落消费者的地址（v1.2.0；v1.1 空串等于没给）。
+     */
+    public record SubscriptionUpdateRequest(String name, Map<String, Object> filter, String deliveryMode,
+                                            Integer enabled, String webhookUrl, String orderMode,
                                             Integer visibleSeconds, Integer maxAttempts,
                                             Integer backoffBaseSeconds) {
     }
 
     /** {@code subscription.create} 回执：already_exists=true 时 subscription 为既有行（重复订阅幂等，不报错）。 */
     public record SubscriptionCreateVO(SubscriptionVO subscription, boolean alreadyExists) {
+    }
+
+    /**
+     * {@code subscription.preview} 入参：一份待预览的条件（不必是已保存的订阅；管理台编辑表单里边填边看）。
+     * 缺失 / null = {@code {}}（全部会话）。校验口径与保存完全相同（非法 10604）。
+     */
+    public record SubscriptionPreviewRequest(Map<String, Object> filter) {
     }
 }

@@ -4,6 +4,7 @@
 
     <FcFilterBar>
       <FcSegmented v-model="status" :options="statusOptions" :aria-label="t('col.status')" @change="page = 1; load()" />
+      <AccountFilterSelect v-model="account" @change="onAccountChange" @loaded="accounts = $event" />
       <FcInput v-model="kw" :placeholder="t('common.search')" :aria-label="t('common.search')" clearable style="width: 200px" />
     </FcFilterBar>
 
@@ -12,22 +13,28 @@
         <el-table-column label="ID" width="90">
           <template #default="{ row }"><span class="mono">{{ row.id }}</span></template>
         </el-table-column>
-        <el-table-column prop="task_type" :label="t('task.type')" width="150" />
-        <el-table-column :label="t('col.status')" width="120">
+        <el-table-column prop="task_type" :label="t('task.type')" width="130" />
+        <el-table-column :label="t('col.status')" width="100">
           <template #default="{ row }">
             <FcTag :color="statusColor(row.status)" size="sm">{{ row.status }}</FcTag>
           </template>
         </el-table-column>
-        <el-table-column prop="target" :label="t('task.target')" width="120" />
-        <el-table-column :label="t('task.attempts')" width="90" align="right" class-name="num">
+        <el-table-column prop="target" :label="t('task.target')" min-width="110" show-overflow-tooltip />
+        <el-table-column :label="t('task.attempts')" width="80" align="right" class-name="num">
           <template #default="{ row }">{{ row.attempts }}</template>
         </el-table-column>
-        <el-table-column :label="t('task.payload')" min-width="220">
+        <el-table-column :label="t('task.payload')" min-width="160">
           <template #default="{ row }">
             <span class="mono payload-cell">{{ jsonText(row.payload) }}</span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('tok.createdAt')" width="170">
+        <el-table-column :label="t('tok.accountScope')" min-width="140">
+          <template #default="{ row }">
+            <div :title="row.account">{{ accountLabel(row.account) }}</div>
+            <div class="account-sub">{{ accountOnline(row.account) }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('tok.createdAt')" width="160">
           <template #default="{ row }">{{ fmt(row.created_at) }}</template>
         </el-table-column>
         <el-table-column :label="t('col.actions')" fixed="right" width="130">
@@ -68,13 +75,15 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { FcSectionHeader, FcSection, FcFilterBar, FcTable, FcTag, FcButton,
          FcPagination, FcDrawer, FcInput, FcSegmented } from '@/components/sdk'
 import { requestData, errorText, useEvents, type Envelope } from '@/api/msg'
 import { confirmAction, fmtTime as fmt } from '@/composables'
-import type { JsonText, PageVO } from '@/api/types'
+import type { AccountVO, JsonText, PageVO } from '@/api/types'
+import AccountFilterSelect from '@/components/AccountFilterSelect.vue'
 import { jsonText } from '@/api/types'
 
 interface TaskVO {
@@ -86,6 +95,14 @@ interface TaskRunVO {
 }
 
 const { t } = useI18n()
+const route = useRoute()
+const account = ref(typeof route.query.account === 'string' ? route.query.account : '')
+const accounts = ref<AccountVO[]>([])
+const accountLabel = (value?: string) => accounts.value.find((a) => a.account === value)?.wxid || value || '—'
+const accountOnline = (value?: string) => {
+  const hit = accounts.value.find((a) => a.account === value)
+  return hit ? t(hit.online ? 'tok.online' : 'tok.offline') : t('tok.unknown')
+}
 const rows = ref<TaskVO[]>([])
 const loading = ref(false)
 const page = ref(1)
@@ -98,6 +115,7 @@ const statusOptions = [
   { label: t('common.all'), value: '' },
   { label: 'PENDING', value: 'PENDING' },
   { label: 'DISPATCHED', value: 'DISPATCHED' },
+  { label: 'RUNNING', value: 'RUNNING' },
   { label: 'SUCCEEDED', value: 'SUCCEEDED' },
   { label: 'FAILED', value: 'FAILED' },
   { label: 'DEAD', value: 'DEAD' },
@@ -108,6 +126,7 @@ const runsOpen = ref(false)
 const runsLoading = ref(false)
 const runsTaskId = ref('')
 const runs = ref<TaskRunVO[]>([])
+let loadSeq = 0
 
 function statusColor(s: string) {
   return s === 'SUCCEEDED' ? 'success' : s === 'DEAD' || s === 'FAILED' ? 'danger'
@@ -119,18 +138,26 @@ const filtered = computed(() =>
   kw.value ? rows.value.filter((r) => JSON.stringify(r).toLowerCase().includes(kw.value.toLowerCase())) : rows.value)
 
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const data = await requestData<PageVO<TaskVO>>('task.list', {
       page: page.value, page_size: pageSize.value, ...(status.value ? { status: status.value } : {}),
+      ...(account.value ? { account: account.value } : {}),
     })
+    if (seq !== loadSeq) return
     rows.value = data.list ?? []
     total.value = Number(data.total)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (seq === loadSeq) ElMessage.error(errorText(e))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
+}
+
+function onAccountChange() {
+  page.value = 1
+  load()
 }
 
 async function openRuns(row: TaskVO) {
@@ -191,4 +218,5 @@ onUnmounted(() => { if (refreshTimer) clearTimeout(refreshTimer) })
 <style scoped lang="scss">
 .mono { font-family: monospace; font-size: 12px; }
 .payload-cell { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+.account-sub { margin-top: 3px; color: var(--app-text-tertiary); font-size: 11px; }
 </style>

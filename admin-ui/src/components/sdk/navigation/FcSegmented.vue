@@ -24,7 +24,7 @@ defineOptions({ name: 'FcSegmented' })
  *     <FcSegmentedOption value="grid">网格</FcSegmentedOption>
  *   </FcSegmented>
  */
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 interface SegOption {
   value: string | number
@@ -91,6 +91,32 @@ function onKey(e: KeyboardEvent) {
   next.click()
   nextTick(() => rootEl.value?.querySelector<HTMLButtonElement>('[role="radio"][aria-checked="true"]')?.focus())
 }
+
+/**
+ * [本项目补丁] 选项多到放不下（任务页 7 种状态、手机上）时整条可以横向滑动，而不是挤成一团叠在一起。
+ * 选中项要露出来：切换（点击、键盘、外面改了 v-model）之后和尺寸变化之后，把它滚进可视范围。
+ * 只改自己的 scrollLeft，不用 scrollIntoView——那个会连页面一起滚。
+ */
+function revealActive() {
+  const root = rootEl.value
+  const active = root?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
+  if (!root || !active || root.scrollWidth <= root.clientWidth) return
+  const left = active.offsetLeft
+  const right = left + active.offsetWidth
+  if (left < root.scrollLeft) root.scrollLeft = Math.max(0, left - 2)
+  else if (right > root.scrollLeft + root.clientWidth) root.scrollLeft = right - root.clientWidth + 2
+}
+
+let sizeObserver: ResizeObserver | null = null
+onMounted(() => {
+  nextTick(revealActive)
+  if (typeof ResizeObserver !== 'undefined' && rootEl.value) {
+    sizeObserver = new ResizeObserver(revealActive)
+    sizeObserver.observe(rootEl.value)
+  }
+})
+onBeforeUnmount(() => sizeObserver?.disconnect())
+watch(() => [props.modelValue, props.options], () => nextTick(revealActive))
 </script>
 
 <template>
@@ -129,10 +155,19 @@ function onKey(e: KeyboardEvent) {
 
 <style scoped lang="scss">
 .fc-segmented {
+  position: relative;        // 选中项的 offsetLeft 以它为准（revealActive）
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  /* 选项放不下时整条横向滑动（不留滚动条）；放得下时看不出任何变化 */
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   padding: 2px;
+
+  &::-webkit-scrollbar { display: none; }
   background: var(--app-bg-muted, #f5f5f5);
   border-radius: var(--app-radius-md, 10px);
   border: 1px solid var(--app-border-extra-light, transparent);
@@ -142,7 +177,7 @@ function onKey(e: KeyboardEvent) {
     width: 100%;
 
     .fc-segmented__item {
-      flex: 1;
+      flex: 1 0 auto;
     }
   }
 
@@ -166,6 +201,7 @@ function onKey(e: KeyboardEvent) {
   border-radius: calc(var(--app-radius-md, 10px) - 2px);
   transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
   white-space: nowrap;
+  flex: 0 0 auto;
 
   &:hover:not(.is-disabled):not(.is-active) {
     color: var(--app-text);

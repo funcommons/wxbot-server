@@ -5,7 +5,6 @@ import com.wechat.sync.server.msg.MessageType;
 import com.wechat.sync.server.msg.event.entity.WxEventLogEntity;
 import com.wechat.sync.server.msg.event.mapper.WxEventLogMapper;
 import com.wechat.sync.server.msg.pull.PullWaiter;
-import com.wechat.sync.server.subscription.service.DeliveryVOs;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -173,7 +172,7 @@ public class DomainEvents {
             return;
         }
         List<WxEventLogEntity> events = new ArrayList<>();
-        for (DeliveryVOs.DeliveryMessageVO summary : messageSummaries.fresh(insertedMessageIds)) {
+        for (MessageSummaries.MessageCreatedVO summary : messageSummaries.fresh(insertedMessageIds)) {
             events.add(event(MessageType.MESSAGE_CREATED, summary));
         }
         publish(events);

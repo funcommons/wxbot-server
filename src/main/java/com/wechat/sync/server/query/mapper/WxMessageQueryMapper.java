@@ -109,52 +109,95 @@ public interface WxMessageQueryMapper {
     MessageRow selectDetail(@Param("messageId") long messageId);
 
     /**
-     * 会话列表（§5.2）的可见集——两个公共表表达式，{@link #pageChats} 与 {@link #countChats} 共用同一段，
+     * <p>会话列表的「账号 × 会话」可见集——三个公共表表达式，{@link #pageChats} 与 {@link #countChats} 共用同一段，
      * 保证「翻页看到的」与「数出来的」是同一批：
      * <ul>
+     *   <li>{@code kw}：名字里含关键字的会话用户名（只在带 {@code keyword} 时非空，见
+     *       {@link #CHATS_KW_CTE}）；</li>
      *   <li>{@code cov}：在册的会话行（wx_conversation，客户端上报），按账号 / 类型过滤；</li>
-     *   <li>{@code agg}：同步到的消息按会话聚合（条数、最近一条的时间），同一套过滤。客户端不上报会话层
+     *   <li>{@code agg}：同步到的消息按「来源账号 + 会话」聚合（条数、最近一条的时间），同一套过滤。客户端不上报会话层
      *       （C++ 版 wxbot-helper）的账号，它的会话只能从这里来。</li>
      * </ul>
      * 入参为 null 即没有这一个过滤条件——用动态 SQL 拼分支，而不是「参数为空 或 等于参数」：
      * {@code EXISTS} 只有单独成一个 AND 分支，规划器才能把它转成半连接；夹在 {@code OR} 里会退化成
      * 逐行子计划 + 外部排序（20 万条消息的库上实测 240 ms 对 87 ms）。
      */
+    String CHATS_KW_CTE = """
+            kw AS MATERIALIZED (
+                <choose>
+                    <when test='keyword != null'>
+                        SELECT username FROM wx_contact
+                         WHERE is_deleted = 0
+                           AND (username ILIKE #{keyword} OR nick_name ILIKE #{keyword}
+                                OR remark ILIKE #{keyword} OR alias ILIKE #{keyword})
+                        UNION
+                        SELECT username FROM wx_group WHERE is_deleted = 0 AND display_name ILIKE #{keyword}
+                        UNION
+                        SELECT username FROM wx_conversation WHERE is_deleted = 0 AND display_name ILIKE #{keyword}
+                    </when>
+                    <otherwise>
+                        SELECT NULL::varchar AS username WHERE false
+                    </otherwise>
+                </choose>
+            )""";
     String CHATS_COV_CTE = """
-            cov AS MATERIALIZED (
+            , cov AS MATERIALIZED (
                 SELECT c.id, c.account, c.username, c.is_group, c.display_name,
                        c.last_message_at, c.message_count, c.unread, c.updated_at
                   FROM wx_conversation c
                  WHERE c.is_deleted = 0
                  <if test='account != null'>AND c.account = #{account}</if>
                  <if test='isGroup != null'>AND c.is_group = #{isGroup}</if>
+                 <if test='keyword != null'>
+                   AND (c.username ILIKE #{keyword} OR c.username IN (SELECT username FROM kw))
+                 </if>
             )""";
     String CHATS_AGG_CTE = """
             , agg AS MATERIALIZED (
-                SELECT m.chat_username AS username,
+                SELECT <choose>
+                           <when test='account != null'>#{account}::text</when>
+                           <otherwise>ar.account</otherwise>
+                       </choose> AS account,
+                       m.chat_username AS username,
                        (m.chat_username LIKE '%@chatroom') AS is_group,
                        count(*) AS message_count,
                        max(m.create_time) AS last_message_at
                   FROM wx_message m
+                 <if test='account == null'>
+                   LEFT JOIN wx_message_source_rel ar ON ar.message_id = m.id
+                 </if>
                  WHERE 1 = 1
                  <if test='isGroup != null'>AND (m.chat_username LIKE '%@chatroom') = #{isGroup}</if>
                  <if test='account != null'>
                    AND EXISTS (SELECT 1 FROM wx_message_source_rel sr
                                 WHERE sr.message_id = m.id AND sr.account = #{account})
                  </if>
-                 GROUP BY m.chat_username
+                 <if test='keyword != null'>
+                   AND (m.chat_username ILIKE #{keyword} OR m.chat_username IN (SELECT username FROM kw))
+                 </if>
+                 GROUP BY <if test='account == null'>ar.account,</if> m.chat_username
             )""";
+
+    /**
+     * 会话列表的关键字过滤（v1.2.0，{@code chat.list} 的可选 {@code keyword}；订阅表单的「选择会话」用它按名字找会话）：
+     * 会话用户名本身含关键字，或者这个会话在 {@code kw} 里——通讯录的用户名 / 昵称 / 备注 / 微信号、群的群名、
+     * 会话行的显示名任一含关键字（不分大小写，通配符由服务层转义）。{@code kw} 先物化成一小组用户名，
+     * {@code cov} / {@code agg} 里都是 {@code IN (SELECT username FROM kw)}：规划器把它做成哈希半连接，
+     * 消息表那一遍扫描每行只多一次哈希查找，不是逐行去查通讯录。{@code kw} 不按账号过滤：一个会话在哪个账号下
+     * 叫什么，都是它的名字。不带关键字时它是一张空表（物化后零行；后面的 {@code IN} 分支由 {@code <if>} 整个拿掉）。
+     * 公共表表达式只能引用排在它前面的：{@code kw} 排在最前。
+     */
 
     /**
      * 会话列表的一页：在册会话行 ∪ 没有会话行的会话（由消息聚合而成），合成一个列表后按「最近一条在前」排序。
      *
-     * <p>合并规则（每行恰好出现一次，不重复也不漏）：
+     * <p>合并规则（每个「账号 + 会话」恰好出现一次，不重复也不漏）：
      * <ul>
-     *   <li>有会话行的会话出行本身（id / 账号 / 名称 / 未读数照旧），最近时间取
-     *       <b>会话行上报的与消息里实际最新的二者较晚者</b>——客户端没来得及刷新会话行时，
-     *       新到的消息照样把这个会话顶上去，排序与第二行的摘要始终一致；</li>
-     *   <li>有消息、但一个会话行都没有的会话（按账号过滤时指该账号没有）合成一行：id 为空，
-     *       账号即过滤的账号（「全部账号」时为空，由服务层按最新一条消息的来源推断）。</li>
+     *   <li>有会话行的账号出行本身（id / 账号 / 名称 / 未读数照旧），最近时间取
+     *       <b>同账号会话行上报的与同账号消息里实际最新的二者较晚者</b>；</li>
+     *   <li>某账号有消息、但没有它自己的会话行时合成一行：id 为空、账号是该来源账号。
+     *       别的账号有同名会话行既不能吞掉这一行，也不能被当成它的归属；</li>
+     *   <li>全部账号视图允许同名会话按账号各占一行，调用方必须用账号 + username 共同标识选择。</li>
      * </ul>
      *
      * <p>耗时与消息表行数成正比：每取一页都要把消息表扫一遍做聚合（排好序才能翻页），与原先「会话表为空才
@@ -162,6 +205,7 @@ public interface WxMessageQueryMapper {
      * 无时间的会话（NULL）排在最后。{@code limit} 已钳制（≤200）。
      */
     @Select("<script>WITH "
+            + CHATS_KW_CTE
             + CHATS_COV_CTE
             + CHATS_AGG_CTE
             + """
@@ -172,31 +216,36 @@ public interface WxMessageQueryMapper {
                            GREATEST(c.last_message_at, a.last_message_at) AS last_message_at,
                            c.message_count, c.unread, c.updated_at
                       FROM cov c
-                      LEFT JOIN agg a ON a.username = c.username
+                      LEFT JOIN agg a ON a.username = c.username AND a.account = c.account
                     UNION ALL
-                    SELECT NULL::bigint, #{account}::text, a.username, a.is_group, NULL::varchar,
+                    SELECT NULL::bigint, a.account, a.username, a.is_group, NULL::varchar,
                            a.last_message_at, a.message_count, NULL::integer, a.last_message_at
                       FROM agg a
-                     WHERE NOT EXISTS (SELECT 1 FROM cov c WHERE c.username = a.username)
+                     WHERE NOT EXISTS (SELECT 1 FROM cov c
+                                        WHERE c.username = a.username AND c.account = a.account)
               ) x
-             ORDER BY x.last_message_at DESC NULLS LAST, x.id DESC NULLS LAST, x.username
+             ORDER BY x.last_message_at DESC NULLS LAST, x.id DESC NULLS LAST, x.username, x.account
              LIMIT #{limit} OFFSET #{offset}
             </script>""")
     List<ChatListRow> pageChats(@Param("account") String account,
                                 @Param("isGroup") Boolean isGroup,
+                                @Param("keyword") String keyword,
                                 @Param("limit") long limit,
                                 @Param("offset") long offset);
 
-    /** 会话总数：在册会话行 + 没有会话行的会话（与 {@link #pageChats} 同一段可见集）。 */
+    /** 会话总数：在册会话行 + 没有会话行的会话（与 {@link #pageChats} 同一段可见集、同一套过滤）。 */
     @Select("<script>WITH "
+            + CHATS_KW_CTE
             + CHATS_COV_CTE
             + CHATS_AGG_CTE
             + """
             SELECT (SELECT count(*) FROM cov)
                  + (SELECT count(*) FROM agg a
-                     WHERE NOT EXISTS (SELECT 1 FROM cov c WHERE c.username = a.username))
+                     WHERE NOT EXISTS (SELECT 1 FROM cov c
+                                        WHERE c.username = a.username AND c.account = a.account))
             </script>""")
-    long countChats(@Param("account") String account, @Param("isGroup") Boolean isGroup);
+    long countChats(@Param("account") String account, @Param("isGroup") Boolean isGroup,
+                    @Param("keyword") String keyword);
 
     /** 会话列表行（在册会话行与合成的聚合行同一形态；@Data：MyBatis setter 自动映射，同 MessageRow 约定）。 */
     @Data
@@ -216,6 +265,18 @@ public interface WxMessageQueryMapper {
         private Long total;
     }
 
+    /** 会话页摘要查询的一个坐标；正常客户端上报的行有账号，无来源关系的旧数据用 null 保留全局只读行。 */
+    @Data
+    class ChatScope {
+        private String account;
+        private String username;
+
+        public ChatScope(String account, String username) {
+            this.account = account;
+            this.username = username;
+        }
+    }
+
     /**
      * 会话页摘要（§5.2）：给定当页会话的用户名清单，各取最新一条消息。驱动表是入参清单（VALUES），
      * 每个会话一次 LATERAL：等值 {@code chat_username} 沿 {@code idx_wx_message_chat_time} 索引序取
@@ -230,17 +291,18 @@ public interface WxMessageQueryMapper {
      * <p>入参条数即页大小（≤200）。body 截 200 字符：只做列表第二行，全文走消息流 / 详情。
      * LEFT JOIN：查无（有时间的）消息的会话仍出一行，四个摘要列皆 null。
      *
-     * <p>{@code accounts} 是这条消息的来源账号（去重、逗号分隔，一次索引点查）：会话行自己没带账号时
-     * （聚合兜底 + 「全部账号」），服务层用它推断会话的归属账号——管理台发消息得以某个账号的身份发。
+     * <p>{@code accounts} 仍返回这条消息的全部来源，供诊断；会话归属由该行自己的 account 决定，绝不从最新一条猜。
      */
     @Select("""
             <script>
-            SELECT c.username        AS chatUsername,
+            SELECT c.account         AS account,
+                   c.username        AS chatUsername,
                    m.sender_username AS senderUsername,
                    m.type_code       AS typeCode,
                    left(m.body, 200) AS body,
                    m.accounts        AS accounts
-              FROM (VALUES <foreach collection="usernames" item="u" separator=",">(#{u})</foreach>) AS c(username)
+              FROM (VALUES <foreach collection="scopes" item="s" separator=",">
+                    (#{s.account}::text, #{s.username}::varchar)</foreach>) AS c(account, username)
               LEFT JOIN LATERAL (
                     SELECT m2.sender_username, m2.type_code, m2.body,
                            (SELECT string_agg(DISTINCT sr2.account, ',' ORDER BY sr2.account)
@@ -249,19 +311,19 @@ public interface WxMessageQueryMapper {
                       FROM wx_message m2
                      WHERE m2.chat_username = c.username
                        AND m2.create_time IS NOT NULL
-                       AND (#{account}::text IS NULL OR EXISTS (SELECT 1 FROM wx_message_source_rel sr
-                                WHERE sr.message_id = m2.id AND sr.account = #{account}))
+                       AND (c.account IS NULL OR EXISTS (SELECT 1 FROM wx_message_source_rel sr
+                                WHERE sr.message_id = m2.id AND sr.account = c.account))
                      ORDER BY m2.create_time DESC, m2.id DESC
                      LIMIT 1
               ) m ON true
             </script>
             """)
-    List<ChatLastRow> lastMessagesByChats(@Param("usernames") Collection<String> usernames,
-                                          @Param("account") String account);
+    List<ChatLastRow> lastMessagesByChats(@Param("scopes") Collection<ChatScope> scopes);
 
     /** 会话页摘要行（每会话最新一条消息；@Data：MyBatis setter 自动映射，同 MessageRow 约定）。 */
     @Data
     class ChatLastRow {
+        private String account;
         private String chatUsername;
         private String senderUsername;
         private String typeCode;
@@ -272,6 +334,16 @@ public interface WxMessageQueryMapper {
 
     @Select("SELECT count(*) FROM wx_message WHERE chat_username = #{chatUsername}")
     long countByChat(@Param("chatUsername") String chatUsername);
+
+    /** 会话在指定来源账号下的消息数：与旧 count 同为全量 COUNT，不用 LIMIT 改写成别的口径。 */
+    @Select("""
+            SELECT count(*)
+              FROM wx_message m
+             WHERE m.chat_username = #{chatUsername}
+               AND EXISTS (SELECT 1 FROM wx_message_source_rel sr
+                            WHERE sr.message_id = m.id AND sr.account = #{account})
+            """)
+    long countByChatAndAccount(@Param("chatUsername") String chatUsername, @Param("account") String account);
 
     /** 去重视图行（API_DESIGN §5.10）：accounts 数组经 to_json 转字符串，服务层再解析成列表。 */
     @Data
@@ -362,4 +434,12 @@ public interface WxMessageQueryMapper {
             """)
     List<UnionMemberRow> pageUnionMembers(IPage<UnionMemberRow> page,
                                           @Param("groupUsername") String groupUsername);
+
+    /**
+     * 消息表里出现过的全部会话用户名（订阅命中预览的候选集之一，v1.2.0）：通讯录里没有、只有消息的会话也在，
+     * 它们能被 {@code chats} / 按 ID 的条件命中。沿 {@code idx_wx_message_chat_time} 的首列做索引序扫描 + 哈希去重，
+     * 不回表；只在预览时按需调用，不进任何周期任务。
+     */
+    @Select("SELECT DISTINCT chat_username FROM wx_message")
+    List<String> selectDistinctChatUsernames();
 }

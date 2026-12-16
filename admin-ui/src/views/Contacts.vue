@@ -2,6 +2,10 @@
   <div class="app-page">
     <FcSectionHeader :title="t('contact.title')" />
 
+    <FcFilterBar style="margin-bottom: 12px">
+      <AccountFilterSelect v-model="account" @change="onAccountChange" @loaded="accounts = $event" />
+    </FcFilterBar>
+
     <FcTabsPanel v-model="tab" :tabs="tabs">
       <template #tab-contacts>
         <FcFilterBar>
@@ -16,7 +20,11 @@
                 <FcAvatar :src="row.big_head_url" :name="row.username" size="medium" />
               </template>
             </el-table-column>
-            <el-table-column prop="username" :label="t('contact.username')" min-width="200" show-overflow-tooltip />
+            <el-table-column prop="username" :label="t('contact.username')" min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div>{{ row.username }}</div><div v-if="row.account" class="account-sub">{{ accountLabel(row.account) }}</div>
+              </template>
+            </el-table-column>
             <el-table-column prop="alias" :label="t('contact.alias')" width="130" show-overflow-tooltip />
             <el-table-column prop="nick_name" :label="t('contact.nickname')" min-width="140" />
             <el-table-column prop="remark" :label="t('contact.remark2')" min-width="140" />
@@ -36,7 +44,11 @@
         <FcSection>
           <FcTable :data="groupRows" :loading="loadingGroups" stripe
                    @row-click="(r: GroupRow) => openMembers(r)">
-            <el-table-column prop="username" :label="t('msg.chatId')" min-width="220" show-overflow-tooltip />
+            <el-table-column prop="username" :label="t('msg.chatId')" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div>{{ row.username }}</div><div v-if="row.account" class="account-sub">{{ accountLabel(row.account) }}</div>
+              </template>
+            </el-table-column>
             <el-table-column prop="display_name" :label="t('msg.displayName')" min-width="160" />
             <el-table-column prop="message_count" :label="t('msg.messageCount')" width="120" align="right" class-name="num" />
             <el-table-column :label="t('contact.members')" width="110">
@@ -74,21 +86,27 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { FcSectionHeader, FcSection, FcFilterBar, FcTable, FcTag, FcButton,
          FcPagination, FcDrawer, FcInput, FcSegmented, FcTabsPanel, FcAvatar } from '@/components/sdk'
 import { requestData, requestDataAll, errorText } from '@/api/msg'
-import type { PageVO } from '@/api/types'
+import AccountFilterSelect from '@/components/AccountFilterSelect.vue'
+import type { AccountVO, PageVO } from '@/api/types'
 
 interface ContactRow {
   username: string; source?: string; nick_name?: string; remark?: string; contact_id?: number
-  alias?: string; big_head_url?: string
+  alias?: string; big_head_url?: string; account?: string
 }
-interface GroupRow { username: string; display_name?: string; message_count?: number }
+interface GroupRow { username: string; display_name?: string; message_count?: number; account?: string }
 interface MemberRow { member_username: string; nick_name?: string; remark?: string; is_owner?: boolean }
 
 const { t } = useI18n()
+const route = useRoute()
+const account = ref(typeof route.query.account === 'string' ? route.query.account : '')
+const accounts = ref<AccountVO[]>([])
+const accountLabel = (value: string) => accounts.value.find((a) => a.account === value)?.wxid || value
 const tab = ref('contacts')
 const tabs = [
   { value: 'contacts', label: t('contact.tabContacts') },
@@ -135,33 +153,49 @@ const mPage = ref(1)
 const mPageSize = ref(20)
 const mTotal = ref(0)
 
+let contactSeq = 0
+let groupSeq = 0
+let memberSeq = 0
+
 async function loadContacts() {
+  const mine = ++contactSeq
+  const scope = account.value
+  const requestedPage = cPage.value
+  const requestedSize = cPageSize.value
   loadingContacts.value = true
   try {
     const keyword = kw.value.trim()
     const data = await requestData<PageVO<ContactRow>>('contact.list', {
-      page: cPage.value, page_size: cPageSize.value, ...(keyword ? { keyword } : {}),
+      page: requestedPage, page_size: requestedSize, ...(keyword ? { keyword } : {}),
+      ...(scope ? { account: scope } : {}),
     })
+    if (mine !== contactSeq) return
     contactRows.value = data.list ?? []
     cTotal.value = Number(data.total)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === contactSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingContacts.value = false
+    if (mine === contactSeq) loadingContacts.value = false
   }
 }
 
 async function loadGroups() {
+  const mine = ++groupSeq
+  const scope = account.value
+  const requestedPage = gPage.value
+  const requestedSize = gPageSize.value
   loadingGroups.value = true
   try {
     const data = await requestData<PageVO<GroupRow>>('chat.list',
-      { is_group: true, page: gPage.value, page_size: gPageSize.value })
+      { is_group: true, page: requestedPage, page_size: requestedSize,
+        ...(scope ? { account: scope } : {}) })
+    if (mine !== groupSeq) return
     groupRows.value = data.list ?? []
     gTotal.value = Number(data.total)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === groupSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingGroups.value = false
+    if (mine === groupSeq) loadingGroups.value = false
   }
 }
 
@@ -173,10 +207,17 @@ function openMembers(row: GroupRow) {
 }
 
 async function loadMembers() {
+  const mine = ++memberSeq
+  const scope = account.value
+  const group = mGroup.value
+  const requestedPage = mPage.value
+  const requestedSize = mPageSize.value
   loadingMembers.value = true
   try {
     const data = await requestData<PageVO<MemberRow>>('group_member.list',
-      { group_username: mGroup.value, union: false, page: mPage.value, page_size: mPageSize.value })
+      { group_username: group, union: false, page: requestedPage, page_size: requestedSize,
+        ...(scope ? { account: scope } : {}) })
+    if (mine !== memberSeq || !mOpen.value || group !== mGroup.value || scope !== account.value) return
     // 不走 union 视图：它自带去重，但不带昵称 / 群主标记，抽屉里就只剩一列用户名。
     // 同一个群被多个账号同步时每个账号各有一行：按成员去重，群主那一行优先
     const byMember = new Map<string, MemberRow>()
@@ -187,30 +228,55 @@ async function loadMembers() {
     members.value = [...byMember.values()]
     mTotal.value = Number(data.total)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === memberSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingMembers.value = false
+    if (mine === memberSeq) loadingMembers.value = false
   }
 }
 
 /** 两张表首屏一次往返：两条查询合成一个推送。 */
+function onAccountChange() {
+  memberSeq++
+  loadingMembers.value = false
+  contactRows.value = []
+  groupRows.value = []
+  members.value = []
+  cPage.value = 1
+  gPage.value = 1
+  mOpen.value = false
+  loadFirst()
+}
+
 async function loadFirst() {
+  const contactMine = ++contactSeq
+  const groupMine = ++groupSeq
+  const scope = account.value
+  const contactPage = cPage.value
+  const contactSize = cPageSize.value
+  const groupPage = gPage.value
+  const groupSize = gPageSize.value
   loadingContacts.value = true
   loadingGroups.value = true
   try {
     const [contacts, groups] = await requestDataAll<[PageVO<ContactRow>, PageVO<GroupRow>]>([
-      { type: 'contact.list', data: { page: cPage.value, page_size: cPageSize.value } },
-      { type: 'chat.list', data: { is_group: true, page: gPage.value, page_size: gPageSize.value } },
+      { type: 'contact.list', data: { page: contactPage, page_size: contactSize,
+        ...(scope ? { account: scope } : {}) } },
+      { type: 'chat.list', data: { is_group: true, page: groupPage, page_size: groupSize,
+        ...(scope ? { account: scope } : {}) } },
     ])
-    contactRows.value = contacts.list ?? []
-    cTotal.value = Number(contacts.total)
-    groupRows.value = groups.list ?? []
-    gTotal.value = Number(groups.total)
+    if (contactMine === contactSeq) {
+      contactRows.value = contacts.list ?? []
+      cTotal.value = Number(contacts.total)
+    }
+    if (groupMine === groupSeq) {
+      groupRows.value = groups.list ?? []
+      gTotal.value = Number(groups.total)
+    }
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (contactMine === contactSeq || groupMine === groupSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingContacts.value = false
-    loadingGroups.value = false
+    if (contactMine === contactSeq) loadingContacts.value = false
+    if (groupMine === groupSeq) loadingGroups.value = false
   }
 }
 
@@ -220,7 +286,16 @@ watch(kw, () => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(() => { searchTimer = null; cPage.value = 1; loadContacts() }, 300)
 })
-onUnmounted(() => { if (searchTimer) clearTimeout(searchTimer) })
+onUnmounted(() => {
+  contactSeq++
+  groupSeq++
+  memberSeq++
+  if (searchTimer) clearTimeout(searchTimer)
+})
 
 onMounted(loadFirst)
 </script>
+
+<style scoped lang="scss">
+.account-sub { margin-top: 3px; color: var(--app-text-tertiary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+</style>

@@ -2,8 +2,7 @@
 -- v7 增量：事件流发件箱（MESSAGE_API_DESIGN §5.5 / ADR-10；独立事务块，幂等可重复执行）
 --
 -- 升级已有库：psql -U postgres -d wechat -f src/main/resources/db/upgrade/v7__wx_event_log.sql
--- 全新建库：与 schema.sql 的 v1–v6 一起按序执行即可（本文件与 C:\workspace\wechat-sync\schema.sql
--- 末尾的 v7 块是同一段 DDL）。
+-- 全新建库：只跑 src/main/resources/db/schema.sql 即可——它的末尾已含同一段 v7 DDL，本文件不用再跑。
 --
 -- wx_event_log：消息入库 / 任务状态变化 / 投递状态变化在业务事务内落一行（事务性发件箱），
 --               管理 / 消费方经拉取接口的 event 流按 id 游标读取；保留期后由每日清理删除。

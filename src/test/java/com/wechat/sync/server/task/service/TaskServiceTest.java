@@ -253,6 +253,14 @@ class TaskServiceTest {
                         WxTaskRunEntity::getLeaseId, WxTaskRunEntity::getAccount, WxTaskRunEntity::getResult)
                 .satisfies(vs -> assertThat(vs.get(0)).isEqualTo(tuple(101L, 1, LEASE, ACCOUNT, "{}")))
                 .satisfies(vs -> assertThat(vs.get(1)).isEqualTo(tuple(102L, 2, "lease-2", ACCOUNT, "{}")));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<WxAccountEntity>> runtime =
+                ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(accountMapper).update(isNull(), runtime.capture());
+        assertThat(runtime.getValue().getSqlSet()).contains("last_task_claim_at=")
+                .doesNotContain("last_seen_at=", "last_task_poll_at=", "last_task_poll_types=");
+        runtime.getValue().getSqlSegment();   // WHERE 段懒求值后，account 参数才进入参数表
+        assertThat(runtime.getValue().getParamNameValuePairs()).containsValue(ACCOUNT);
     }
 
     @Test
@@ -274,6 +282,28 @@ class TaskServiceTest {
         given(taskMapper.claimTasks(any(), anyInt(), anyInt(), any())).willReturn(List.of());
         service.claim(ACCOUNT, 1, List.of(TaskService.TT_SYNC_MESSAGES, TaskService.TT_PROBE));
         verify(taskMapper).claimTasks(ACCOUNT, 1, 600, "SYNC_MESSAGES,PROBE");
+    }
+
+    @Test
+    void emptyTaskPullObservationStillRecordsPresenceAndCanonicalObservedTypes() {
+        service.observeTaskPoll(ACCOUNT, List.of(TaskService.TT_PROBE, TaskService.TT_SEND_MESSAGE, TaskService.TT_PROBE));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<WxAccountEntity>> runtime =
+                ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(accountMapper).update(isNull(), runtime.capture());
+        assertThat(runtime.getValue().getSqlSet()).contains("last_seen_at=", "last_task_poll_at=",
+                        "last_task_poll_types=")
+                .doesNotContain("last_task_claim_at=");
+        assertThat(runtime.getValue().getParamNameValuePairs()).containsValue("PROBE,SEND_MESSAGE");
+        verifyNoInteractions(taskMapper, taskRunMapper);
+    }
+
+    @Test
+    void emptyClaimDoesNotWriteRuntimeBecauseTheExternalEntryAlreadyObservedIt() {
+        given(taskMapper.claimTasks(any(), anyInt(), anyInt(), any())).willReturn(List.of());
+        service.claim(ACCOUNT, 1, null);
+        verify(accountMapper, never()).update(any(), any());
     }
 
     @Test

@@ -26,11 +26,12 @@ public class QueryMessageHandlers implements MessageHandlerRegistry.Registrar {
     @Override
     public void register(MessageHandlerRegistry.Binding binding) {
         binding.on(MessageType.CHAT_LIST, (principal, data) -> queryService.chats(
-                data.text("account"), data.optionalBoolean("is_group"),
+                data.text("account"), data.optionalBoolean("is_group"), data.text("keyword"),
                 data.longOr("page", 1), data.longOr("page_size", 20)));
         binding.on(MessageType.MESSAGE_LIST, (principal, data) -> queryService.messages(
-                data.requiredText("chat_username"), data.text("create_time_after"), data.text("create_time_before"),
-                data.text("sender_username"), data.text("type_name"), data.text("cursor"), data.optionalInt("limit")));
+                data.requiredText("chat_username"), data.text("account"), data.text("create_time_after"),
+                data.text("create_time_before"), data.text("sender_username"), data.text("type_name"),
+                data.text("cursor"), data.optionalInt("limit")));
         binding.on(MessageType.MESSAGE_SEARCH, (principal, data) ->
                 queryService.search(data.bindOptional(SearchRequest.class)));
         binding.on(MessageType.MESSAGE_GET, (principal, data) ->

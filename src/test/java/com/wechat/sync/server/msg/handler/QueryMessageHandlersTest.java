@@ -49,22 +49,28 @@ class QueryMessageHandlersTest extends HandlerTestSupport {
     @Test
     void chatListForwardsFiltersAndPagingWithTheRestDefaults() throws Exception {
         PageVO<QueryVOs.ChatVO> page = new PageVO<>(List.of(), 0, 1, 20, false);
-        given(queryService.chats(null, null, 1L, 20L)).willReturn(page);
-        given(queryService.chats("wxid_a", Boolean.TRUE, 2L, 50L)).willReturn(page);
+        given(queryService.chats(null, null, null, 1L, 20L)).willReturn(page);
+        given(queryService.chats("wxid_a", Boolean.TRUE, "客户", 2L, 50L)).willReturn(page);
 
         assertThat(handle(MessageType.CHAT_LIST, "{}")).as("缺省 page=1 / page_size=20，可空过滤不过滤").isSameAs(page);
-        handle(MessageType.CHAT_LIST, "{\"account\":\"wxid_a\",\"is_group\":\"on\",\"page\":2,\"page_size\":50}");
-        verify(queryService).chats("wxid_a", Boolean.TRUE, 2L, 50L);
+        handle(MessageType.CHAT_LIST,
+                "{\"account\":\"wxid_a\",\"is_group\":\"on\",\"keyword\":\"客户\",\"page\":2,\"page_size\":50}");
+        verify(queryService).chats("wxid_a", Boolean.TRUE, "客户", 2L, 50L);
     }
 
     @Test
-    void messageListForwardsTheSevenParameters() throws Exception {
+    void messageListForwardsTheEightParametersIncludingOptionalAccount() throws Exception {
         CursorPageVO<QueryVOs.MessageVO> cursorPage = new CursorPageVO<>(List.of(), "cur", true);
-        given(queryService.messages("chat", "after", "before", "sender", "type", "cur", 5)).willReturn(cursorPage);
+        given(queryService.messages("chat", "wxid_a", "after", "before", "sender", "type", "cur", 5))
+                .willReturn(cursorPage);
+        given(queryService.messages("chat", null, null, null, null, null, null, null)).willReturn(cursorPage);
 
-        assertThat(handle(MessageType.MESSAGE_LIST, "{\"chat_username\":\"chat\",\"create_time_after\":\"after\","
-                + "\"create_time_before\":\"before\",\"sender_username\":\"sender\",\"type_name\":\"type\","
-                + "\"cursor\":\"cur\",\"limit\":5}")).isSameAs(cursorPage);
+        assertThat(handle(MessageType.MESSAGE_LIST, "{\"chat_username\":\"chat\",\"account\":\"wxid_a\","
+                + "\"create_time_after\":\"after\",\"create_time_before\":\"before\",\"sender_username\":\"sender\","
+                + "\"type_name\":\"type\",\"cursor\":\"cur\",\"limit\":5}")).isSameAs(cursorPage);
+        assertThat(handle(MessageType.MESSAGE_LIST, "{\"chat_username\":\"chat\"}"))
+                .as("account 缺失 = null，其余可选参数仍按原缺省").isSameAs(cursorPage);
+        verify(queryService).messages("chat", null, null, null, null, null, null, null);
 
         assertThatThrownBy(() -> handle(MessageType.MESSAGE_LIST, "{\"limit\":5}"))
                 .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.getCode()).isEqualTo(10101));

@@ -8,16 +8,21 @@ import com.wechat.sync.server.common.WxErrorCode;
 import com.wechat.sync.server.subscription.entity.WxConsumerEntity;
 import com.wechat.sync.server.subscription.entity.WxSubscriptionEntity;
 import com.wechat.sync.server.subscription.mapper.WxConsumerMapper;
+import com.wechat.sync.server.subscription.mapper.WxSubscriptionDeliveryMapper;
 import com.wechat.sync.server.subscription.mapper.WxSubscriptionMapper;
+import com.wechat.sync.server.subscription.webhook.WebhookUrlValidator;
 import fun.commons.framework4j.api.ApiCode;
 import fun.commons.framework4j.web.ApiException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -28,12 +33,15 @@ import java.util.Set;
  * 「先查后插」竞态由 INSERT 撞 {@link DuplicateKeyException} 后复查兜底（AccountService 10401 先例）。
  * 队列层闸门是投递行的 {@code uk(subscription_id, message_id)}（触发/补扫两侧 ON CONFLICT）。
  *
- * <p><b>filter 不可变</b>：更新命令在类型层面就不携带 filter 字段（{@link UpdateCommand}）——
- * 改条件 = 删旧建新（§2.2 uk 以 filter_hash 为键，原地改 hash 会让「重复订阅幂等」语义失效）；
- * 若上层入参误收 filter 键，须在绑定层 10604 拒绝。
+ * <p><b>filter 可改（v1.2.0）</b>：{@code subscription.update} 带上 {@code filter} 就是改条件（连同 name /
+ * delivery_mode 一起，管理台的「编辑订阅」走这里）。改条件 = 原地换 filter 与 filter_hash，订阅 id 不变、
+ * 已入队的投递行不动（它们是按旧条件合法入队的，照常投递），之后入库的消息按新条件匹配；快照在写入后
+ * 即时刷新一次，不用等下一个周期。唯一性照样由那把 uk 守着：新条件与本消费者另一棵未删订阅的条件相同
+ * （hash 相同）→ 10401，不改；与自己当前条件相同 → 不动 filter 列。
+ * v1.1 及以前「改条件 = 删旧建新」的口径到此作废。
  *
  * <p><b>边界（§9，文档明示）</b>：订阅只管创建之后，<b>无回填</b>——条件订阅从创建时刻起生效
- * （匹配器 30s 快照刷新，最早晚一个周期），历史消息走查询 API。
+ * （匹配器快照；保存后即时刷新，最迟一个周期），历史消息走查询 API。改条件同理，不回填也不撤回。
  */
 @Slf4j
 @Service
@@ -52,19 +60,34 @@ public class SubscriptionService {
     private static final int MAX_ATTEMPTS_MAX = 100;
     private static final int BACKOFF_BASE_MAX = 3600;
     private static final int WEBHOOK_URL_MAX = 512;
+    /** name 列宽（wx_subscription.name VARCHAR(64)） */
+    private static final int NAME_MAX = 64;
+
+    private static final String MODE_POLL = "POLL";
+    private static final String MODE_WEBHOOK = "WEBHOOK";
 
     private final WxSubscriptionMapper subscriptionMapper;
     private final WxConsumerMapper consumerMapper;
+    /** 删除订阅的级联清队（v1.2.1）用；照 {@link SubscriptionBackstopService} 的先例直接注入 mapper */
+    private final WxSubscriptionDeliveryMapper deliveryMapper;
+
+    /**
+     * 匹配器快照（增删改之后即时刷新；可选依赖）。<b>字段注入而非构造器注入</b>：既有单测直接
+     * {@code new} 本类（两参构造器），缺省 null = 不刷新（调度器每 30 秒刷一次，语义不变）。
+     */
+    @Autowired(required = false)
+    private SubscriptionMatcher matcher;
 
     // ==================== create ====================
 
     /**
      * 创建订阅（重复条件幂等返回既有行）。filter 走 {@link SubscriptionFilter#normalize} 校验 +
-     * 规范化（非法 10604），hash=规范形 JSON sha256；参数校验（枚举/越界）10102，消费者缺失 10605。
+     * 规范化（非法 10604），hash=规范形 JSON sha256；参数校验（枚举 / 越界 / 名称超长）10102，消费者缺失 10605。
      */
     public CreateResult create(CreateCommand cmd) {
         requireConsumer(cmd.consumerId());
-        validateWebhookUrlForIngest(cmd);
+        validateWebhookUrlForIngest(cmd.consumerId(), cmd.deliveryMode(), cmd.webhookUrl());
+        String name = optionalName(cmd.name());
 
         Map<String, Object> normalized = SubscriptionFilter.normalize(cmd.filter());
         String filterJson = SubscriptionFilter.toJson(normalized);
@@ -77,10 +100,10 @@ public class SubscriptionService {
 
         WxSubscriptionEntity row = new WxSubscriptionEntity();
         row.setConsumerId(cmd.consumerId());
-        row.setName(trimToNull(cmd.name()));
+        row.setName(name);
         row.setFilter(filterJson);
         row.setFilterHash(filterHash);
-        row.setDeliveryMode(normalizeMode(cmd.deliveryMode(), DELIVERY_MODES, "POLL", "delivery_mode"));
+        row.setDeliveryMode(normalizeMode(cmd.deliveryMode(), DELIVERY_MODES, MODE_POLL, "delivery_mode"));
         row.setWebhookUrl(requireWebhookUrl(cmd.webhookUrl()));
         row.setOrderMode(normalizeMode(cmd.orderMode(), ORDER_MODES, "PARALLEL", "order_mode"));
         row.setVisibleSeconds(requireRange(cmd.visibleSeconds(), DEFAULT_VISIBLE_SECONDS,
@@ -103,38 +126,99 @@ public class SubscriptionService {
         }
         log.info("[Subscription] 创建订阅 id={} consumer={} mode={} hash={} filter={}",
                 row.getId(), cmd.consumerId(), row.getDeliveryMode(), filterHash, filterJson);
+        refreshSnapshot();
         return new CreateResult(row, false);
     }
 
     // ==================== update / delete / get / list ====================
 
     /**
-     * 部分更新（至少一键，否则 10101 照任务域口径）。<b>filter 不可变</b>：本命令类型上就不含
-     * filter（类 javadoc）；enabled=0 与 delete 语义不同——前者只是停投，行仍可再启。
+     * 部分更新（至少一键，否则 10101 照任务域口径）。null / 缺键 = 该字段不改：
+     * <ul>
+     *   <li>{@code name}：改名称；空串 = 清掉名称；</li>
+     *   <li>{@code filter}：改条件（类 javadoc；与本消费者另一棵订阅条件相同 → 10401）；</li>
+     *   <li>{@code deliveryMode}：换投递形式，换成 WEBHOOK 时回调地址要能解析出来并通过 SSRF 闸；</li>
+     *   <li>{@code webhookUrl}：换订阅级回调地址；<b>空串 = 清掉订阅级地址、回落消费者的地址</b>（v1.2.0；
+     *       此前空串等于没给，编辑表单里把地址删掉保存后旧地址还在）；回落到的消费者地址同样补过一次闸；</li>
+     *   <li>其余的修改（停用 / 改名 / 改条件 / 调数值）不碰生效地址，也就不过闸；</li>
+     *   <li>其余（enabled / orderMode / 三个数值）与 v1.1 相同——enabled=0 与 delete
+     *       语义不同，前者只是停投，行仍可再启。</li>
+     * </ul>
      */
     public WxSubscriptionEntity update(long subscriptionId, UpdateCommand cmd) {
         WxSubscriptionEntity row = requireSubscription(subscriptionId);
-        if (cmd == null || (cmd.enabled() == null && trimToNull(cmd.webhookUrl()) == null
-                && cmd.orderMode() == null && cmd.visibleSeconds() == null
+        if (cmd == null || (cmd.enabled() == null && cmd.name() == null && cmd.filter() == null
+                && trimToNull(cmd.deliveryMode()) == null && cmd.webhookUrl() == null
+                && trimToNull(cmd.orderMode()) == null && cmd.visibleSeconds() == null
                 && cmd.maxAttempts() == null && cmd.backoffBaseSeconds() == null)) {
             throw new ApiException(ApiCode.PARAM_MISSING, "至少提供一个可更新字段");
         }
+        // ---- 先算清改完之后的样子（名称 / 条件 / 投递形式 / 回调地址），再落一条 UPDATE
+        String name = cmd.name() == null ? row.getName() : optionalName(cmd.name());
+        String mode = trimToNull(cmd.deliveryMode());
+        String deliveryMode = mode == null ? row.getDeliveryMode()
+                : normalizeMode(mode, DELIVERY_MODES, null, "delivery_mode");
+        String givenUrl = trimToNull(cmd.webhookUrl());
+        boolean clearUrl = cmd.webhookUrl() != null && givenUrl == null;     // 显式给了空串 = 清掉订阅级地址
+        String webhookUrl = clearUrl ? null : givenUrl == null ? row.getWebhookUrl() : requireWebhookUrl(givenUrl);
+        if (givenUrl != null) {
+            WebhookUrlValidator.validate(webhookUrl);     // 与 v1.1 相同：给了地址就过 SSRF 闸（§5.4 录入闸）
+        }
+        // 生效地址这一刻才换成消费者的地址的，只有两种修改（§2.2 订阅级覆盖消费者级）：投递形式换成 WEBHOOK、
+        // 订阅级地址被清掉——这两种才补过一次闸。停用 / 改名 / 改条件 / 调数值不碰地址，不再过闸：
+        // 闸里有 DNS 解析，内网域名解析不出来的时候，这条订阅至少还得停得掉
+        boolean startsInheriting = (mode != null && MODE_WEBHOOK.equals(deliveryMode) && !MODE_WEBHOOK.equals(row.getDeliveryMode()))
+                || (clearUrl && row.getWebhookUrl() != null);
+        if (startsInheriting && MODE_WEBHOOK.equals(deliveryMode) && webhookUrl == null) {
+            String effective = consumerWebhookUrl(row.getConsumerId());
+            if (effective != null) {
+                WebhookUrlValidator.validate(effective);
+            }
+        }
+        String filterJson = null;
+        String filterHash = null;
+        if (cmd.filter() != null) {
+            Map<String, Object> normalized = SubscriptionFilter.normalize(cmd.filter());
+            filterJson = SubscriptionFilter.toJson(normalized);
+            filterHash = SubscriptionFilter.sha256Hex(filterJson);
+            if (filterHash.equals(row.getFilterHash())) {
+                filterJson = null;                        // 条件没变：不碰 filter 列（规范形照旧）
+            } else {
+                requireNoClash(row, filterHash);
+            }
+        }
+
         LambdaUpdateWrapper<WxSubscriptionEntity> wrapper = new LambdaUpdateWrapper<WxSubscriptionEntity>()
                 .eq(WxSubscriptionEntity::getId, subscriptionId)
                 .set(WxSubscriptionEntity::getUpdatedAt, OffsetDateTime.now());
+        if (cmd.name() != null && !Objects.equals(name, row.getName())) {
+            wrapper.set(WxSubscriptionEntity::getName, name);
+        }
+        if (mode != null && !deliveryMode.equals(row.getDeliveryMode())) {
+            wrapper.set(WxSubscriptionEntity::getDeliveryMode, deliveryMode);
+        }
+        if (clearUrl) {
+            if (row.getWebhookUrl() != null) {
+                wrapper.set(WxSubscriptionEntity::getWebhookUrl, null);
+            }
+        } else if (givenUrl != null && !webhookUrl.equals(row.getWebhookUrl())) {
+            wrapper.set(WxSubscriptionEntity::getWebhookUrl, webhookUrl);
+        }
+        if (filterJson != null) {
+            // jsonb 列：wrapper 的 set 要自带 typeHandler（JsonbTypeHandler 口径，先例 WxTaskEntity.payload）
+            wrapper.set(WxSubscriptionEntity::getFilter, filterJson,
+                            "typeHandler=com.wechat.sync.server.common.JsonbTypeHandler")
+                   .set(WxSubscriptionEntity::getFilterHash, filterHash);
+        }
         if (cmd.enabled() != null) {
             if (cmd.enabled() != 0 && cmd.enabled() != 1) {
                 throw new ApiException(ApiCode.PARAM_FORMAT_ERROR, "enabled 只允许 0/1: " + cmd.enabled());
             }
             wrapper.set(WxSubscriptionEntity::getEnabled, cmd.enabled());
         }
-        if (trimToNull(cmd.webhookUrl()) != null) {
-            com.wechat.sync.server.subscription.webhook.WebhookUrlValidator.validate(cmd.webhookUrl());
-            wrapper.set(WxSubscriptionEntity::getWebhookUrl, requireWebhookUrl(cmd.webhookUrl()));
-        }
-        if (cmd.orderMode() != null) {
-            wrapper.set(WxSubscriptionEntity::getOrderMode,
-                    normalizeMode(cmd.orderMode(), ORDER_MODES, null, "order_mode"));
+        String orderMode = trimToNull(cmd.orderMode());      // 空白当作没给（NOT NULL 列不能被写成 null）
+        if (orderMode != null) {
+            wrapper.set(WxSubscriptionEntity::getOrderMode, normalizeMode(orderMode, ORDER_MODES, null, "order_mode"));
         }
         if (cmd.visibleSeconds() != null) {
             wrapper.set(WxSubscriptionEntity::getVisibleSeconds, requireRange(cmd.visibleSeconds(),
@@ -148,19 +232,46 @@ public class SubscriptionService {
             wrapper.set(WxSubscriptionEntity::getBackoffBaseSeconds, requireRange(cmd.backoffBaseSeconds(),
                     null, 1, BACKOFF_BASE_MAX, "backoff_base_seconds"));
         }
-        subscriptionMapper.update(null, wrapper);
+        try {
+            subscriptionMapper.update(null, wrapper);
+        } catch (DuplicateKeyException e) {
+            // 并发改成同一个条件：撞 uk(consumer_id, filter_hash)。没带 filter 却撞了只能是数据被别处改过，原样抛
+            if (filterHash == null) {
+                throw e;
+            }
+            requireNoClash(row, filterHash);
+            throw e;
+        }
+        log.info("[Subscription] 更新订阅 id={} consumer={} name={} mode={} hash={} filter={}",
+                subscriptionId, row.getConsumerId(), name, deliveryMode,
+                filterHash != null ? filterHash : row.getFilterHash(),
+                filterJson != null ? filterJson : row.getFilter());
+        refreshSnapshot();
         return requireSubscription(subscriptionId);
     }
 
-    /** 软删（is_deleted=1 + enabled=0；投递行不动——队列只增不改，§2.3）。已删/不存在 → 10605。 */
+    /**
+     * 软删（is_deleted=1 + enabled=0）。已删/不存在 → 10605。
+     *
+     * <p>投递行保留（账本只增不删，§2.3），但 v1.2.1 起<b>级联清队</b>：该订阅未投递的 PENDING 行
+     * 整队置 SKIPPED、error 标 {@code subscription deleted}——认领查询全部排除已删订阅，这些行原本
+     * 会永远停在 PENDING 成为假积压；置为已跳过既留了痕（记录页可见、可追溯），统计口径也干净
+     * （积压只反映活订阅）。历史终态行（DELIVERED / SKIPPED / DEAD）不动。
+     */
+    @Transactional
     public void delete(long subscriptionId) {
-        requireSubscription(subscriptionId);
+        WxSubscriptionEntity row = requireSubscription(subscriptionId);
         subscriptionMapper.update(null, new LambdaUpdateWrapper<WxSubscriptionEntity>()
                 .eq(WxSubscriptionEntity::getId, subscriptionId)
                 .set(WxSubscriptionEntity::getIsDeleted, 1)
                 .set(WxSubscriptionEntity::getEnabled, 0)
                 .set(WxSubscriptionEntity::getUpdatedAt, OffsetDateTime.now()));
-        log.info("[Subscription] 软删订阅 id={}（投递行保留，新触发自本时刻停止）", subscriptionId);
+        int skipped = deliveryMapper.skipPendingOfDeletedSubscription(subscriptionId);
+        log.info("[Subscription] 软删订阅 id={}（投递行保留，新触发自本时刻停止；未投递的 {} 行级联置为已跳过）",
+                subscriptionId, skipped);
+        if (row.getEnabled() != null && row.getEnabled() == 1) {
+            refreshSnapshot();          // 只有原本启用的订阅在快照里；停用的本来就不在，不必刷
+        }
     }
 
     /** 单查（未软删）；不存在/已删 → 10605。 */
@@ -168,11 +279,29 @@ public class SubscriptionService {
         return requireSubscription(subscriptionId);
     }
 
-    /** 分页列表（软删过滤；consumerId 可选过滤）。 */
-    public PageVO<WxSubscriptionEntity> list(Long consumerId, long page, long pageSize) {
+    /**
+     * 分页列表（软删过滤；consumerId / enabled 可选过滤）。
+     *
+     * <p>{@code enabled} 是 {@code subscription.list} 契约里的可选过滤（§5.3 #34）。拆除旧接口时适配层读了它
+     * 却没往下传，带上它等于没带——v1.2.0 补回，管理台订阅页的「启用 / 停用」筛选靠它。
+     */
+    public PageVO<WxSubscriptionEntity> list(Long consumerId, Integer enabled, long page, long pageSize) {
+        return list(consumerId, enabled, null, page, pageSize);
+    }
+
+    /**
+     * 分页列表加可选来源账号：返回「对该账号生效」的订阅——filter.accounts 缺失表示全局订阅，
+     * 否则 JSON 数组须含该账号。账号只作参数绑定，不拼进 SQL；空白等同不过滤。
+     */
+    public PageVO<WxSubscriptionEntity> list(Long consumerId, Integer enabled, String account,
+                                             long page, long pageSize) {
+        String accountFilter = trimToNull(account);
         PageVO.PageParams pp = PageVO.clamp(page, pageSize);
         LambdaQueryWrapper<WxSubscriptionEntity> wrapper = new LambdaQueryWrapper<WxSubscriptionEntity>()
                 .eq(WxSubscriptionEntity::getIsDeleted, 0)
+                .eq(enabled != null, WxSubscriptionEntity::getEnabled, enabled)
+                .and(accountFilter != null, w -> w.apply(
+                        "filter->'accounts' IS NULL OR jsonb_exists(filter->'accounts', {0})", accountFilter))
                 .orderByDesc(WxSubscriptionEntity::getId);
         if (consumerId != null) {
             wrapper.eq(WxSubscriptionEntity::getConsumerId, consumerId);
@@ -193,11 +322,12 @@ public class SubscriptionService {
     }
 
     /**
-     * update 入参：null = 该字段不改（全部皆 null → 10101）。<b>刻意不含 filter</b>——订阅条件不可变（改条件=删旧建新），
-     * 类型层面杜绝；javadoc 见类头。
+     * update 入参：null = 该字段不改（全部皆 null → 10101）。{@code name} 空串 = 清掉名称；{@code filter}
+     * 是一份完整的条件（整体替换，不是与旧条件合并）。
      */
-    public record UpdateCommand(Integer enabled, String webhookUrl, String orderMode,
-                                Integer visibleSeconds, Integer maxAttempts, Integer backoffBaseSeconds) {
+    public record UpdateCommand(String name, Map<String, Object> filter, String deliveryMode, Integer enabled,
+                                String webhookUrl, String orderMode, Integer visibleSeconds, Integer maxAttempts,
+                                Integer backoffBaseSeconds) {
     }
 
     /** create 产出：alreadyExists=true 时 subscription 为既有行（重复订阅幂等，不报错）。 */
@@ -212,14 +342,31 @@ public class SubscriptionService {
      * 非空即 {@link WebhookUrlValidator#validate}（违规 10607）。resolution 不另行查消费者行
      * （订阅级为空且 mode=WEBHOOK 时才补查，POLL 订阅零额外开销）。
      */
-    private void validateWebhookUrlForIngest(CreateCommand cmd) {
-        String url = trimToNull(cmd.webhookUrl());
-        if (url == null && "WEBHOOK".equalsIgnoreCase(trimToNull(cmd.deliveryMode()))) {
-            WxConsumerEntity consumer = consumerMapper.selectById(cmd.consumerId());
-            url = consumer == null ? null : trimToNull(consumer.getWebhookUrl());
+    private void validateWebhookUrlForIngest(long consumerId, String deliveryMode, String webhookUrl) {
+        String url = trimToNull(webhookUrl);
+        if (url == null && MODE_WEBHOOK.equalsIgnoreCase(trimToNull(deliveryMode))) {
+            url = consumerWebhookUrl(consumerId);
         }
         if (url != null) {
-            com.wechat.sync.server.subscription.webhook.WebhookUrlValidator.validate(url);
+            WebhookUrlValidator.validate(url);
+        }
+    }
+
+    /** 消费者级回调地址（可空：没启用 WEBHOOK 的消费者）。 */
+    private String consumerWebhookUrl(long consumerId) {
+        WxConsumerEntity consumer = consumerMapper.selectById(consumerId);
+        return consumer == null ? null : trimToNull(consumer.getWebhookUrl());
+    }
+
+    /**
+     * 改条件时的唯一性：新 hash 不能与本消费者另一棵未删订阅相同（uk(consumer_id, filter_hash) 在
+     * UPDATE 上一样会撞，先查一次是为了给出说人话的 10401，而不是把约束名抛给调用方）。
+     */
+    private void requireNoClash(WxSubscriptionEntity row, String filterHash) {
+        WxSubscriptionEntity clash = selectActive(row.getConsumerId(), filterHash);
+        if (clash != null && !Objects.equals(clash.getId(), row.getId())) {
+            throw new ApiException(ApiCode.UNIQUE_CONFLICT, "该消费者下已有相同条件的订阅（id="
+                    + clash.getId() + (clash.getName() == null ? "" : "，" + clash.getName()) + "）");
         }
     }
 
@@ -250,6 +397,22 @@ public class SubscriptionService {
                 .eq(WxSubscriptionEntity::getFilterHash, filterHash)
                 .eq(WxSubscriptionEntity::getIsDeleted, 0)
                 .last("LIMIT 1"));
+    }
+
+    /** 订阅有增删改：即时刷一次匹配器快照（没装配匹配器时什么都不做）。 */
+    private void refreshSnapshot() {
+        if (matcher != null) {
+            matcher.refreshQuietly();
+        }
+    }
+
+    /** 订阅名称：可空；给了就裁剪，空白视为没起名；超过列宽 10102。 */
+    private String optionalName(String name) {
+        String trimmed = trimToNull(name);
+        if (trimmed != null && trimmed.length() > NAME_MAX) {
+            throw new ApiException(ApiCode.PARAM_FORMAT_ERROR, "name 超过最大 " + NAME_MAX + " 字符");
+        }
+        return trimmed;
     }
 
     /** 枚举归一：null/blank → 缺省（update 场景传 null 表示「已由调用方跳过」，不该走到这里）。 */

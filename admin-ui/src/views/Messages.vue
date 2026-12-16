@@ -4,6 +4,7 @@
 
     <FcSection>
       <FcFilterBar>
+        <AccountFilterSelect v-model="account" @change="onAccountChange" @loaded="accounts = $event" />
         <FcInput v-model="q" :placeholder="t('msg.searchPh')" :aria-label="t('msg.searchPh')" clearable style="width: 320px"
                  @enter="runSearch" @update:model-value="onQuery" />
         <FcTag v-if="searching" color="primary" size="sm" closable :close-label="t('common.close')" @close="clearSearch">
@@ -22,7 +23,12 @@
               <button type="button" class="link-cell" @click="openChat(row.chat_username || '')">{{ row.chat_username }}</button>
             </template>
           </el-table-column>
-          <el-table-column prop="sender_username" :label="t('msg.sender')" min-width="150" show-overflow-tooltip />
+          <el-table-column prop="sender_username" :label="t('msg.sender')" min-width="150" show-overflow-tooltip>
+            <template #default="{ row }">
+              <div>{{ row.sender_username || '—' }}</div>
+              <div class="source-cell" :title="sourceText(row)">{{ t('tok.sourceAccounts') }}：{{ sourceText(row) }}</div>
+            </template>
+          </el-table-column>
           <el-table-column prop="type_name" :label="t('msg.type')" width="90" />
           <el-table-column :label="t('msg.body')" min-width="280">
             <template #default="{ row }">
@@ -85,12 +91,14 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { FcSectionHeader, FcSection, FcTable, FcTag, FcButton, FcFilterBar, FcInput, FcPagination, FcDrawer } from '@/components/sdk'
 import { requestData, errorText, useEvents, type Envelope } from '@/api/msg'
 import { fmtTime as fmt } from '@/composables'
-import type { CursorPageVO, PageVO } from '@/api/types'
+import AccountFilterSelect from '@/components/AccountFilterSelect.vue'
+import type { AccountVO, CursorPageVO, PageVO } from '@/api/types'
 
 interface ChatRow {
   username: string; display_name?: string; is_group?: boolean
@@ -99,9 +107,18 @@ interface ChatRow {
 interface MsgRow {
   id: string; chat_username?: string; sender_username?: string; type_name?: string
   body?: string; create_time?: string; is_revoked?: boolean
+  sources?: { account: string }[]
 }
 
 const { t } = useI18n()
+const route = useRoute()
+const account = ref(typeof route.query.account === 'string' ? route.query.account : '')
+const accounts = ref<AccountVO[]>([])
+function sourceText(row: MsgRow): string {
+  const sources = row.sources ?? []
+  if (!sources.length) return '—'
+  return sources.map((s) => accounts.value.find((a) => a.account === s.account)?.wxid || s.account).join(' / ')
+}
 const chats = ref<ChatRow[]>([])
 const loadingChats = ref(false)
 const chatPage = ref(1)
@@ -116,16 +133,27 @@ const msgCursor = ref('')
 const msgHasMore = ref(false)
 
 
+let chatSeq = 0
+let msgSeq = 0
+let hitSeq = 0
+
 async function loadChats() {
+  const mine = ++chatSeq
+  const scope = account.value
+  const requestedPage = chatPage.value
+  const requestedSize = chatPageSize.value
   loadingChats.value = true
   try {
-    const data = await requestData<PageVO<ChatRow>>('chat.list', { page: chatPage.value, page_size: chatPageSize.value })
+    const data = await requestData<PageVO<ChatRow>>('chat.list', {
+      page: requestedPage, page_size: requestedSize, ...(scope ? { account: scope } : {}),
+    })
+    if (mine !== chatSeq) return
     chats.value = data.list ?? []
     chatTotal.value = Number(data.total)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === chatSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingChats.value = false
+    if (mine === chatSeq) loadingChats.value = false
   }
 }
 
@@ -138,18 +166,25 @@ async function openChat(username: string) {
 
 // 游标分页（keyset 倒序：先到的是最新消息），加载更多向尾部追加
 async function loadMsgs(append = false) {
+  const mine = ++msgSeq
+  const chat = activeChat.value
+  const scope = account.value
+  const cursor = append ? msgCursor.value : ''
+  if (!chat) return
   loadingMsgs.value = true
   try {
     const data = await requestData<CursorPageVO<MsgRow>>('message.list', {
-      chat_username: activeChat.value, limit: 50, ...(append && msgCursor.value ? { cursor: msgCursor.value } : {}),
+      chat_username: chat, limit: 50, ...(append && cursor ? { cursor } : {}),
+      ...(scope ? { account: scope } : {}),
     })
+    if (mine !== msgSeq || chat !== activeChat.value || scope !== account.value) return
     msgs.value = append ? [...msgs.value, ...(data.list || [])] : (data.list || [])
     msgCursor.value = data.next_cursor || ''
     msgHasMore.value = Boolean(data.has_more)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === msgSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingMsgs.value = false
+    if (mine === msgSeq) loadingMsgs.value = false
   }
 }
 
@@ -175,26 +210,57 @@ async function runSearch() {
 }
 
 async function loadHits(append: boolean) {
-  if (loadingHits.value || (append && !hasMoreHits.value)) return
+  if ((append && loadingHits.value) || (append && !hasMoreHits.value)) return
+  const mine = ++hitSeq
+  const scope = account.value
+  const query = searchedQ.value
+  const cursor = append ? hitCursor.value : ''
+  if (!query) return
   loadingHits.value = true
   try {
     const data = await requestData<CursorPageVO<MsgRow>>('message.search', {
-      q: searchedQ.value, limit: 50, ...(append && hitCursor.value ? { cursor: hitCursor.value } : {}),
+      q: query, limit: 50, ...(append && cursor ? { cursor } : {}),
+      ...(scope ? { account: scope } : {}),
     })
+    if (mine !== hitSeq || scope !== account.value || query !== searchedQ.value) return
     hits.value = append ? [...hits.value, ...(data.list || [])] : (data.list || [])
     hitCursor.value = data.next_cursor || ''
     hasMoreHits.value = Boolean(data.has_more)
   } catch (e) {
-    ElMessage.error(errorText(e))
+    if (mine === hitSeq) ElMessage.error(errorText(e))
   } finally {
-    loadingHits.value = false
+    if (mine === hitSeq) loadingHits.value = false
   }
 }
 
 function clearSearch() {
+  hitSeq++
+  loadingHits.value = false
   q.value = ''
   searching.value = false
   hits.value = []
+  hitCursor.value = ''
+  hasMoreHits.value = false
+}
+
+function onAccountChange() {
+  msgSeq++
+  hitSeq++
+  loadingMsgs.value = false
+  loadingHits.value = false
+  chats.value = []
+  chatPage.value = 1
+  msgOpen.value = false
+  activeChat.value = ''
+  msgs.value = []
+  msgCursor.value = ''
+  hitCursor.value = ''
+  hasMoreHits.value = true
+  loadChats()
+  if (searching.value) {
+    hits.value = []
+    loadHits(false)
+  }
 }
 
 /** 清空输入框 = 回到会话列表。 */
@@ -211,18 +277,29 @@ onMounted(() => {
     liveTimer = setTimeout(() => {
       liveTimer = null
       if (!searching.value) loadChats()
-      const inOpen = events.some((e) => (e.data as { chat_username?: string } | null)?.chat_username === activeChat.value)
+      const inOpen = events.some((e) => {
+        const data = e.data as { chat_username?: string; source_accounts?: string[] } | null
+        if (data?.chat_username !== activeChat.value) return false
+        return !account.value || Boolean(data.source_accounts?.includes(account.value))
+      })
       if (inOpen && activeChat.value && msgOpen.value) loadMsgs(false)
     }, 400)
   })
 })
-onUnmounted(() => { if (liveTimer) clearTimeout(liveTimer) })
+onUnmounted(() => {
+  chatSeq++
+  msgSeq++
+  hitSeq++
+  if (liveTimer) clearTimeout(liveTimer)
+})
 </script>
 
 <style scoped lang="scss">
 .body-cell { white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+.source-cell { margin-top: 3px; color: var(--app-text-tertiary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 会话 ID 是个真按钮（看着像链接；键盘够得着）。整行点一下也能打开，但那是鼠标的便利，不拿来当入口 */
-.link-cell { padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer;
+.link-cell { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer;
   color: var(--app-primary-text); }
 .link-cell:hover { text-decoration: underline; }
 .link-cell:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; border-radius: 2px; }

@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 管理类 40 种消息类型的契约测试。全部经消息接口（{@code POST /v1/push} / {@code POST /v1/pull}）走通，
+ * 管理类 41 种消息类型的契约测试。全部经消息接口（{@code POST /v1/push} / {@code POST /v1/pull}）走通，
  * 不依赖任何别的入口——旧 REST 端点已于 2026-12-03 拆除。
  *
  * <p>三层断言：
@@ -105,6 +105,9 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
     private long consumerId;
     private String subId;
     private String pollToken;
+    /** 编辑订阅那段用的另一个账号：改完条件后的消息由它上报，夹具账号名下不多出会话（后面的会话列表断言不受影响）。 */
+    private String editorAccount;
+    private Client editor;
 
     /** 夹具里的自增 / 雪花 id → 占位符（长的先替换，避免短 id 吃掉长 id 的一段）。 */
     private final Map<String, String> idTokens =
@@ -454,7 +457,7 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
 
     @Test
     @Order(5)
-    void subscriptionDomainTypes() {
+    void subscriptionDomainTypes() throws Exception {
         JsonNode consumers = ok(newer("consumer.list", obj("page", 1, "page_size", 100)));
         JsonNode consumerRow = rowOf(consumers.path("list"), "id", String.valueOf(consumerId));
         assertThat(consumerRow).as("刚建的消费者在列表里").isNotNull();
@@ -512,6 +515,29 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
         assertThat(ok(newer("delivery.list", obj("subscription_id", subId, "status", "DELIVERED", "page", 1, "page_size", 50)))
                 .path("total").asInt()).as("重投后不再是 DELIVERED").isZero();
 
+        // v1.2.1 订阅记录（类 MQ 的队列管理）：统计 / 跳过 / 重订阅（SKIPPED → PENDING）/ 清队。
+        // 展示字段就地回填：同一行的 subscription_name / consumer_name / message 摘要与原消息对得上
+        JsonNode enriched = ok(newer("delivery.list", obj("subscription_id", subId, "page", 1, "page_size", 50)));
+        JsonNode enrichedRow = enriched.path("list").get(0);
+        assertThat(enrichedRow.path("subscription_name").asText()).as("订阅名就地回填").isEqualTo(subName);
+        assertThat(enrichedRow.path("message").path("id").asText()).isEqualTo(idTokenOf("message"));
+        assertThat(enrichedRow.path("message").path("body").asText()).isEqualTo("contract message");
+        JsonNode stats = ok(newer("delivery.stats", obj()));
+        assertThat(stats.path("totals").path("pending").asInt()).as("统计里有待投递").isGreaterThanOrEqualTo(1);
+        assertThat(stats.path("subscriptions")).as("按订阅分组非空").isNotEmpty();
+        assertThat(ok(newer("delivery.skip", obj("delivery_id", deliveryId))).path("delivery_id").asText())
+                .isEqualTo(deliveryId);
+        assertThat(rowOf(deliveryRows(), "id", deliveryId).path("status").asText()).isEqualTo("SKIPPED");
+        assertThat(ok(newer("delivery.redeliver", obj("delivery_id", deliveryId))).path("delivery_id").asText())
+                .as("重订阅：SKIPPED → PENDING").isEqualTo(deliveryId);
+        assertThat(rowOf(deliveryRows(), "id", deliveryId).path("status").asText()).isEqualTo("PENDING");
+        assertThat(ok(newer("delivery.skip_pending", obj("subscription_id", subId))).path("skipped").asInt())
+                .as("清队：整队跳过").isEqualTo(1);
+        assertThat(rowOf(deliveryRows(), "id", deliveryId).path("status").asText()).isEqualTo("SKIPPED");
+        assertThat(ok(newer("delivery.redeliver", obj("delivery_id", deliveryId))).path("delivery_id").asText())
+                .as("恢复原状（后面的用例还用这行 PENDING）").isEqualTo(deliveryId);
+        assertThat(rowOf(deliveryRows(), "id", deliveryId).path("status").asText()).isEqualTo("PENDING");
+
         // 更新：可见性 / 重试额度 / 退避基数
         JsonNode updated = ok(newer("subscription.update", obj("subscription_id", subId, "visible_seconds", 120,
                 "max_attempts", 6, "backoff_base_seconds", 3)));
@@ -527,6 +553,14 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
         assertThat(ok(newer("subscription.get", obj("subscription_id", subId))).path("enabled").asInt()).isZero();
         assertThat(ok(newer("subscription.list", obj("consumer_id", consumerId, "enabled", 0)))
                 .path("total").asInt()).isEqualTo(1);
+        // 反过来：enabled=1 的列表里不能有它。上面那两条阳性断言在过滤失效时照样成立（这个消费者此刻只有一棵订阅），
+        // 拆旧接口时 enabled 正是这么被丢掉的——带了等于没带
+        assertThat(ok(newer("subscription.list", obj("consumer_id", consumerId, "enabled", 1)))
+                .path("total").asInt()).as("enabled=1：已停用的那一棵不在里面").isZero();
+        assertThat(rowOf(ok(newer("subscription.list", obj("enabled", 1, "page_size", 200))).path("list"), "id", subId))
+                .as("全量 enabled=1 列表里也没有它").isNull();
+        assertThat(rowOf(ok(newer("subscription.list", obj("enabled", 0, "page_size", 200))).path("list"), "id", subId))
+                .as("全量 enabled=0 列表里有它").isNotNull();
 
         // 删除：一次性订阅
         JsonNode throwSub = ok(newer("subscription.create", obj("consumer_id", consumerId, "name", subName + "_x",
@@ -543,6 +577,48 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
         assertThat(dup.path("subscription").path("id").asText()).isEqualTo(subId);
         assertThat(dup.path("subscription").path("visible_seconds").asInt())
                 .as("既有行带着更新后的值").isEqualTo(120);
+
+        // 编辑订阅（v1.2.0）：改名称 / 改条件，订阅 id 不变；保存即生效——接下来入库的消息按新条件入队
+        JsonNode editable = ok(newer("subscription.create", obj("consumer_id", consumerId, "name", subName + "_edit",
+                "filter", raw("{\"keyword\":\"zzz-no-such-keyword\"}"), "delivery_mode", "POLL")));
+        String editId = editable.path("subscription").path("id").asText();
+        idToken("sub_edit", editId);
+        String newFilter = "{\"contacts\":[{\"name\":\"联系人*\"}],\"groups\":[{\"name\":\"群 co*tract\"}]}";
+        JsonNode edited = ok(newer("subscription.update", obj("subscription_id", editId, "name", subName + "_edited",
+                "filter", raw(newFilter))));
+        assertThat(edited.path("id").asText()).as("还是那一棵订阅").isEqualTo(editId);
+        assertThat(edited.path("name").asText()).isEqualTo(subName + "_edited");
+        assertThat(JSON.readTree(edited.path("filter").asText())).as("filter 是改后的条件（文本原样）")
+                .isEqualTo(read(newFilter));
+        // 同一组条件换个键序 / 先后再保存一次：同 hash，不报错也不算冲突
+        assertThat(ok(newer("subscription.update", obj("subscription_id", editId,
+                "filter", raw("{\"groups\":[{\"name\":\"群 co*tract\"}],\"contacts\":[{\"name\":\"联系人*\"}]}"))))
+                .path("id").asText()).isEqualTo(editId);
+        // 改成本消费者另一棵订阅已有的条件 → 10401，那一棵不动
+        String clashId = ok(newer("subscription.create", obj("consumer_id", consumerId, "name", subName + "_clash",
+                "filter", raw("{\"keyword\":\"clash\"}"), "delivery_mode", "POLL")))
+                .path("subscription").path("id").asText();
+        idToken("sub_clash", clashId);
+        JsonNode conflict = newer("subscription.update", obj("subscription_id", clashId, "filter", raw(newFilter)));
+        assertThat(conflict.path("code").asInt()).as("改成别人已有的条件：%s", conflict).isEqualTo(10401);
+        assertThat(conflict.path("message").asText()).contains(editId);
+        assertThat(ok(newer("subscription.get", obj("subscription_id", clashId))).path("filter").asText())
+                .as("被拒的那次不改条件").isEqualTo("{\"keyword\": \"clash\"}");
+        // 不手动刷快照：改完之后的下一条消息就按新条件入队。夹具里的「群」用户名不带 @chatroom（按单聊算），
+        // 所以这里验的是联系人条件：消息进 contact 这个单聊，昵称「联系人 contract」对上「联系人*」；
+        // 用另一个账号上报，夹具账号名下不多出会话
+        editorAccount = ACC_PREFIX + "editor_" + run;
+        ok(newer("account.create", obj("account", editorAccount, "wxid", wxid)));
+        editor = client(editorAccount);
+        JsonNode afterEdit = pushOne(editor.bearer(), "message.report",
+                report(editorAccount, contact, localId(), "after edit", System.currentTimeMillis() / 1000));
+        assertThat(afterEdit.path("code").asInt()).as("message.report: %s", afterEdit).isZero();
+        JsonNode editedRows = ok(newer("delivery.list", obj("subscription_id", editId, "page", 1, "page_size", 50)));
+        assertThat(editedRows.path("total").asInt()).as("改条件之后入库的消息进了投递队列").isEqualTo(1);
+        assertThat(editedRows.path("list").get(0).path("status").asText()).isEqualTo("PENDING");
+        // 删除：编辑用的两棵一次性订阅
+        assertThat(ok(newer("subscription.delete", obj("subscription_id", editId))).isObject()).isTrue();
+        assertThat(ok(newer("subscription.delete", obj("subscription_id", clashId))).isObject()).isTrue();
 
         // 删除：一次性消费者
         String throwConsumerId = ok(newer("consumer.create",
@@ -572,6 +648,48 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
         assertThat(ok(newer("chat.list", obj("account", acc, "is_group", true))).path("total").asInt()).isZero();
         assertThat(ok(newer("chat.list", obj("account", acc, "is_group", "on"))).path("total").asInt())
                 .as("布尔字段接受 Spring 那几个取值词（on = true，只看群）").isZero();
+        // 按名字找会话（v1.2.0）：关键字匹配会话显示名 / 昵称 / 备注 / 群名，不只是用户名；通配符不当模式解释
+        assertThat(ok(newer("chat.list", obj("account", acc, "keyword", "contract"))).path("total").asInt())
+                .as("用户名里没有 contract，会话显示名里有").isEqualTo(1);
+        assertThat(ok(newer("chat.list", obj("keyword", "联系人 cont_act", "page", 1, "page_size", 20))).path("total").asInt())
+                .as("_ 转义：按字面找，找不到").isZero();
+        assertThat(ok(newer("chat.list", obj("keyword", "nobody-" + run))).path("total").asInt()).isZero();
+
+        // 订阅条件命中预览（v1.2.0）：与投递同一份口径（同一份条件解析、同一份会话名称目录）
+        String room = NAME_PREFIX + "room_" + run + "@chatroom";      // 一个真正的群（用户名带 @chatroom）
+        JsonNode roomRelation = pushOne(editor.bearer(), "relation.report", obj("account", editorAccount,
+                "contacts", raw("[{\"username\":\"" + room + "\",\"nick_name\":\"群 room\"}]")).toString());
+        assertThat(roomRelation.path("code").asInt()).as("relation.report: %s", roomRelation).isZero();
+        matcher.refresh();     // 夹具里建完订阅那次刷新在关系上报之前：目录里要有名字，得再刷一次
+        String previewFilter = "{\"groups\":[{\"name\":\"群 ro*\"}],"
+                + "\"contacts\":[{\"name\":\"联系人 contract\"},{\"name\":\"群 co*tract\"}]}";
+        JsonNode preview = ok(newer("subscription.preview", obj("filter", raw(previewFilter))));
+        assertThat(fieldNames(preview)).containsExactly("list", "scoped", "total", "truncated");
+        assertThat(preview.path("scoped").asBoolean()).as("设了会话范围").isTrue();
+        assertThat(preview.path("truncated").asBoolean()).isFalse();
+        assertThat(preview.path("total").asInt()).isEqualTo(3);
+        List<String> previewed = new ArrayList<>();
+        preview.path("list").forEach(row -> previewed.add(row.path("username").asText()));
+        assertThat(previewed).as("群聊条件命中的排在前，其后是联系人条件命中的")
+                .startsWith(room).containsExactlyInAnyOrder(room, contact, group);
+        JsonNode roomRow = preview.path("list").get(0);
+        assertThat(fieldNames(roomRow)).containsExactly("is_group", "matched_by", "name", "remark", "username");
+        assertThat(roomRow.path("is_group").asBoolean()).isTrue();
+        assertThat(roomRow.path("name").asText()).isEqualTo("群 room");
+        assertThat(roomRow.path("remark").isNull()).isTrue();
+        assertThat(roomRow.path("matched_by").asText()).isEqualTo("groups");
+        for (JsonNode row : preview.path("list")) {
+            if (!row.path("username").asText().equals(room)) {
+                assertThat(row.path("matched_by").asText()).as("%s 被联系人条件命中", row.path("username").asText())
+                        .isEqualTo("contacts");
+                assertThat(row.path("is_group").asBoolean()).isFalse();
+            }
+        }
+        JsonNode unscoped = ok(newer("subscription.preview", obj()));
+        assertThat(unscoped.path("scoped").asBoolean()).as("没带条件 = 全部会话：只给总数").isFalse();
+        assertThat(unscoped.path("list").size()).isZero();
+        assertThat(unscoped.path("total").asInt()).isGreaterThanOrEqualTo(3);
+        assertThat(ok(newer("subscription.preview", null)).path("scoped").asBoolean()).isFalse();
 
         // 消息流（Cursor 分页）
         JsonNode messages = ok(newer("message.list", obj("chat_username", chat, "limit", 20)));
@@ -775,15 +893,27 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
                 new Err("subscription.update", obj("subscription_id", 999999999)),
                 new Err("subscription.update", obj("subscription_id", sub)),
                 new Err("subscription.update", obj("subscription_id", sub, "visible_seconds", 0)),
+                new Err("subscription.update", obj("subscription_id", sub, "filter", raw("{\"nope\":1}"))),
+                new Err("subscription.update",
+                        obj("subscription_id", sub, "filter", raw("{\"groups\":[{\"name\":[\"not\",\"a\",\"string\"]}]}"))),
+                new Err("subscription.update", obj("subscription_id", sub, "delivery_mode", "SQS")),
+                new Err("subscription.update", obj("subscription_id", sub, "name", "n".repeat(65))),
+                new Err("subscription.preview", obj("filter", raw("{\"contacts\":\"wxid_a\"}"))),
                 new Err("subscription.delete", obj("subscription_id", 999999999)),
                 new Err("subscription.get", obj("subscription_id", 999999999)),
                 new Err("subscription.list", obj("consumer_id", "abc")),
                 new Err("subscription.list", obj("enabled", "two")),
+                new Err("subscription.list", obj("enabled", 2)),
                 new Err("delivery.list", obj("subscription_id", 999999999)),
                 new Err("delivery.list", obj("subscription_id", sub, "status", "WEIRD")),
                 new Err("delivery.requeue_dead", obj("subscription_id", 999999999)),
                 new Err("delivery.redeliver", obj("delivery_id", 999999999)),
                 new Err("delivery.redeliver", obj("delivery_id", "abc")),
+                new Err("delivery.skip", obj("delivery_id", 999999999)),
+                new Err("delivery.skip", obj("delivery_id", "abc")),
+                new Err("delivery.skip", obj()),
+                new Err("delivery.skip_pending", obj("subscription_id", 999999999)),
+                new Err("delivery.skip_pending", obj()),
                 // 必填字段缺失：统一 10101（含原路径参数落进 data 后的缺失）
                 new Err("message.list", obj()),
                 new Err("task.cancel", obj()),
@@ -792,6 +922,7 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
                 new Err("delivery.redeliver", obj()),
                 new Err("chat.list", obj("page", "abc")),
                 new Err("chat.list", obj("is_group", "maybe", "page", 1, "page_size", 1)),
+                new Err("chat.list", obj("keyword", "k".repeat(65), "page", 1, "page_size", 1)),
                 new Err("message.list", obj("chat_username", chat, "limit", "abc")),
                 new Err("message.search", obj("q", longText)),
                 new Err("message.get", obj("message_id", "abc")),
@@ -870,7 +1001,7 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
         assertThat(newer("status.get", obj("whatever", 1)).path("code").asInt()).isZero();
     }
 
-    /** 覆盖率自检：管理类 40 种类型在本类里都经消息接口发过（成功路径或错误路径）。 */
+    /** 覆盖率自检：管理类 41 种类型在本类里都经消息接口发过（成功路径或错误路径）。 */
     @Test
     @Order(9)
     void everyAdminTypeWasExercised() {
@@ -880,7 +1011,7 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
                 adminTypes.add(type.code());
             }
         }
-        assertThat(adminTypes).as("目录里的管理类类型数").hasSize(40);
+        assertThat(adminTypes).as("目录里的管理类类型数").hasSize(44);
         assertThat(exercisedTypes).as("blob.get 至少走过错误路径").contains("blob.get");
         assertThat(exercisedTypes).containsExactlyElementsOf(adminTypes);
         assertThat(exercisedTypes).as("本类经消息接口发过的管理类类型").containsExactlyElementsOf(adminTypes);
@@ -1068,12 +1199,16 @@ class MessageAdminContractTest extends MessageIntegrationSupport {
     private String canon(String text) {
         String out = text.replace(run, "<UID>");
         // 「status 只允许 A/B/C/D」里的可取值清单随服务端 Set 的迭代序而变（同一份代码两次启动顺序不同）：排成字典序再比
-        Matcher alternatives = Pattern.compile("status 只允许 ([A-Z/]+)").matcher(out);
-        if (alternatives.find()) {
-            List<String> sorted = new ArrayList<>(List.of(alternatives.group(1).split("/")));
+        Matcher alternatives = Pattern.compile("(\\S+) 只允许 ([A-Z/]+)").matcher(out);
+        StringBuilder sortedOut = new StringBuilder();
+        while (alternatives.find()) {
+            List<String> sorted = new ArrayList<>(List.of(alternatives.group(2).split("/")));
             Collections.sort(sorted);
-            out = alternatives.replaceFirst(Matcher.quoteReplacement("status 只允许 " + String.join("/", sorted)));
+            alternatives.appendReplacement(sortedOut,
+                    Matcher.quoteReplacement(alternatives.group(1) + " 只允许 " + String.join("/", sorted)));
         }
+        alternatives.appendTail(sortedOut);
+        out = sortedOut.toString();
         for (Map.Entry<String, String> token : idTokens.entrySet()) {
             out = Pattern.compile("(?<![0-9A-Za-z])" + Pattern.quote(token.getKey()) + "(?![0-9A-Za-z])")
                     .matcher(out).replaceAll(Matcher.quoteReplacement(token.getValue()));

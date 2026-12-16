@@ -46,13 +46,6 @@ public final class QueryVOs {
             return new ChatVO(id, account, username, isGroup, displayName, lastMessageAt, messageCount, unread,
                     updatedAt, last.getSenderUsername(), last.getTypeCode(), last.getBody());
         }
-
-        /** 补上归属账号（会话行自己没带、由最新一条消息的来源账号推出来的时候）；推不出就原样返回。 */
-        public ChatVO withAccount(String owner) {
-            return owner == null ? this
-                    : new ChatVO(id, owner, username, isGroup, displayName, lastMessageAt, messageCount, unread,
-                    updatedAt, lastSenderUsername, lastTypeCode, lastBody);
-        }
     }
 
     /** §5.6 联系人（wx_contact 行，含 source=CONTACT|STRANGER 大写；tag_ids 是标签 dict id 数组）。 */

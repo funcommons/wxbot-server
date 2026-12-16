@@ -12,7 +12,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 请求类消息类型目录（MESSAGE_API_DESIGN §5.2–§5.3，共 49 种）。
+ * 请求类消息类型目录（MESSAGE_API_DESIGN §5.2–§5.3，共 53 种）。
  *
  * <p>每种类型的四项属性都集中在这里：可推送的主体、{@code mid} 幂等策略、限流配额、类别。
  * 新增类型只需加一个枚举常量并注册对应的处理器，启动期 {@link MessageHandlerRegistry} 会校验
@@ -61,7 +61,7 @@ public enum MessageType {
     SCHEDULE_GET("schedule.get", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
     SCHEDULE_UPDATE("schedule.update", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
 
-    // ---------------------------------------------------------------- 订阅域（11）
+    // ---------------------------------------------------------------- 订阅域（12）
     CONSUMER_CREATE("consumer.create", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
     CONSUMER_LIST("consumer.list", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
     CONSUMER_DELETE("consumer.delete", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
@@ -70,9 +70,17 @@ public enum MessageType {
     SUBSCRIPTION_DELETE("subscription.delete", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
     SUBSCRIPTION_GET("subscription.get", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
     SUBSCRIPTION_LIST("subscription.list", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
+    /** 订阅条件命中预览：一份条件现在命中哪些会话（管理台表单边填边看；v1.2.0） */
+    SUBSCRIPTION_PREVIEW("subscription.preview", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
     DELIVERY_LIST("delivery.list", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
     DELIVERY_REQUEUE_DEAD("delivery.requeue_dead", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
     DELIVERY_REDELIVER("delivery.redeliver", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
+    /** 跳过：PENDING 出队不投（类 MQ 的 discard；只动投递行，原消息不动；v1.2.1） */
+    DELIVERY_SKIP("delivery.skip", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
+    /** 清队：整订阅 PENDING 全部跳过（类 MQ 的 purge queue；v1.2.1） */
+    DELIVERY_SKIP_PENDING("delivery.skip_pending", Category.COMMAND, Kind.ADMIN, Idempotency.STORE, 0),
+    /** 队列积压统计：各状态行数总计 + 按订阅分组（订阅记录页的积压概览；v1.2.1） */
+    DELIVERY_STATS("delivery.stats", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),
 
     // ---------------------------------------------------------------- 查询（12）
     CHAT_LIST("chat.list", Category.QUERY, Kind.ADMIN, Idempotency.NATURAL, 0),

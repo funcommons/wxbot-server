@@ -1,6 +1,7 @@
 package com.wechat.sync.server.account.service;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.wechat.sync.server.account.dto.AccountRegisterRequest;
@@ -134,6 +135,38 @@ class AccountServiceTest {
         assertThat(vo.list().get(0).lastSyncAt()).as("没有任何游标行 → null").isNull();
         assertThat(vo.total()).isEqualTo(21);
         assertThat(vo.hasMore()).isTrue();
+    }
+
+    // ------------------------------------------------------------ 在线 / 接单筛选（分页之前）
+
+    @Test
+    void listFiltersTheWholeAccountSetByKeywordPresenceAndReadiness() {
+        given(accountMapper.selectPage(any(), any())).willReturn(Page.of(1, 20));
+
+        service.list(1, 20, "  wxid_a  ", true, true);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<WxAccountEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(accountMapper).selectPage(any(), captor.capture());
+        String sql = captor.getValue().getSqlSegment();
+        assertThat(sql).contains("account ILIKE", "wxid ILIKE", "hostname ILIKE",
+                "last_seen_at IS NOT NULL", "last_task_poll_at IS NOT NULL", "make_interval",
+                "LOWER(BTRIM(COALESCE(task_mode, ''))) <> 'off'", "BTRIM(task_types) <> ''");
+        assertThat(captor.getValue().getParamNameValuePairs()).containsValue("%wxid\\_a%");
+    }
+
+    @Test
+    void listAcceptingFalseIsTheWholeReadyComplementNotOnlyOffAccounts() {
+        given(accountMapper.selectPage(any(), any())).willReturn(Page.of(1, 20));
+
+        service.list(1, 20, null, null, false);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaQueryWrapper<WxAccountEntity>> captor =
+                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(accountMapper).selectPage(any(), captor.capture());
+        assertThat(captor.getValue().getSqlSegment()).contains("NOT (", "last_seen_at", "last_task_poll_at");
     }
 
     // ------------------------------------------------------------ 最近同步时间（取自游标镜像）

@@ -37,11 +37,14 @@ public class TaskPullStream implements PullStream {
     }
 
     @Override
+    public void onPoll(MessagePrincipal principal, PullRequest request) {
+        String account = requireAccount(principal);
+        principal.run(() -> taskService.observeTaskPoll(account, request.taskTypes()));
+    }
+
+    @Override
     public PullBatch fetch(MessagePrincipal principal, PullRequest request) {
-        String account = principal.account();
-        if (account == null || account.isBlank()) {
-            throw new ApiException(ApiCode.FORBIDDEN, "令牌缺少 account claim，无法定位任务归属账号");
-        }
+        String account = requireAccount(principal);
         List<TaskClaimVO> claimed = principal.call(
                 () -> taskService.claim(account, request.limit(), request.taskTypes()));
         if (claimed.isEmpty()) {
@@ -60,6 +63,14 @@ public class TaskPullStream implements PullStream {
     @Override
     public List<String> signalKeys(MessagePrincipal principal, PullRequest request) {
         return List.of(PullWaiter.taskKey(principal.account()));
+    }
+
+    private String requireAccount(MessagePrincipal principal) {
+        String account = principal.account();
+        if (account == null || account.isBlank()) {
+            throw new ApiException(ApiCode.FORBIDDEN, "令牌缺少 account claim，无法定位任务归属账号");
+        }
+        return account;
     }
 
     private MessageEnvelope dispatch(ObjectNode data) {

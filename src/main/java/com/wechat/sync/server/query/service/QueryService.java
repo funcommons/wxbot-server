@@ -31,12 +31,9 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * 查询服务（API_DESIGN §5，角色 admin）：chats / messages(keyset) / search / message detail /
@@ -77,45 +74,46 @@ public class QueryService {
      *
      * <p>早期是「会话表为空才整体切到聚合兜底」：只要库里有任意一个账号上报过会话，其它不上报会话层的
      * 账号（C++ 版 wxbot-helper）那些有消息的会话就全都从列表里消失。现在两种来源按会话逐个合并。
+     * 按 {@code keyword} 找会话的重载见 {@link #chats(String, Boolean, String, long, long)}。
      */
     public PageVO<QueryVOs.ChatVO> chats(String account, Boolean isGroup, long page, long pageSize) {
+        return chats(account, isGroup, null, page, pageSize);
+    }
+
+    /**
+     * 会话列表，可按 {@code keyword} 找会话（v1.2.0）：用户名 / 昵称 / 备注 / 微信号 / 群名 / 会话显示名任一含关键字
+     * （不分大小写，与 {@code contact.list} 的 keyword 同口径、同上限）。管理台订阅表单的「选择会话」靠它在全部
+     * 会话里按名字找，不用把几千个会话全拉到浏览器里再筛。通配符由这里转义，关键字不当模式解释。
+     */
+    public PageVO<QueryVOs.ChatVO> chats(String account, Boolean isGroup, String keyword, long page, long pageSize) {
         PageVO.PageParams params = offsetParams(page, pageSize);
-        List<WxMessageQueryMapper.ChatListRow> rows = messageQueryMapper.pageChats(account, isGroup,
+        String kw = checkKeyword(keyword);
+        String pattern = kw == null ? null : "%" + escapeLike(kw) + "%";
+        List<WxMessageQueryMapper.ChatListRow> rows = messageQueryMapper.pageChats(account, isGroup, pattern,
                 params.pageSize(), (params.page() - 1) * params.pageSize());
         // 当页每一行都带着同一个总数（窗口计数）；页内无行时另数一次——首页就为空时它就是 0，
         // 翻过了末页时也让调用方拿到真实的 total 而不是 0
-        long total = rows.isEmpty() ? messageQueryMapper.countChats(account, isGroup) : rows.get(0).getTotal();
+        long total = rows.isEmpty() ? messageQueryMapper.countChats(account, isGroup, pattern) : rows.get(0).getTotal();
         List<QueryVOs.ChatVO> list = rows.stream().map(QueryVOs.ChatVO::from).toList();
-        return PageVO.of(attachLast(list, account), total, params.page(), params.pageSize());
+        return PageVO.of(attachLast(list), total, params.page(), params.pageSize());
     }
 
-    /** 当页会话各回填最新一条消息（会话页摘要；在册行与合成行共用，空页不发查询）。 */
-    private List<QueryVOs.ChatVO> attachLast(List<QueryVOs.ChatVO> list, String account) {
+    /** 当页每个「账号 + 会话」回填该账号最新一条消息；一次批量 LATERAL，不在同名账号间串摘要。 */
+    private List<QueryVOs.ChatVO> attachLast(List<QueryVOs.ChatVO> list) {
         if (list.isEmpty()) {
             return list;
         }
         Map<String, WxMessageQueryMapper.ChatLastRow> last = new HashMap<>();
-        for (WxMessageQueryMapper.ChatLastRow r : messageQueryMapper
-                .lastMessagesByChats(list.stream().map(QueryVOs.ChatVO::username).toList(), account)) {
-            last.putIfAbsent(r.getChatUsername(), r);
+        List<WxMessageQueryMapper.ChatScope> scopes = list.stream()
+                .map(c -> new WxMessageQueryMapper.ChatScope(c.account(), c.username())).toList();
+        for (WxMessageQueryMapper.ChatLastRow r : messageQueryMapper.lastMessagesByChats(scopes)) {
+            last.putIfAbsent(chatKey(r.getAccount(), r.getChatUsername()), r);
         }
-        return list.stream().map(c -> {
-            WxMessageQueryMapper.ChatLastRow row = last.get(c.username());
-            QueryVOs.ChatVO filled = c.withLast(row);
-            // 会话行自己没带账号的（聚合兜底 + 「全部账号」）：最新一条消息只来自一个账号时，它就是会话的归属账号；
-            // 来自多个账号或查不到来源就留空——管理台会让人先选账号，不会替人猜一个账号去发消息
-            return filled.account() == null && row != null ? filled.withAccount(soleAccount(row.getAccounts())) : filled;
-        }).toList();
+        return list.stream().map(c -> c.withLast(last.get(chatKey(c.account(), c.username())))).toList();
     }
 
-    /** 逗号分隔的来源账号里恰好只有一个 → 它；否则 null。 */
-    private static String soleAccount(String accounts) {
-        if (accounts == null || accounts.isBlank()) {
-            return null;
-        }
-        Set<String> distinct = Arrays.stream(accounts.split(","))
-                .map(String::trim).filter(s -> !s.isEmpty()).collect(Collectors.toSet());
-        return distinct.size() == 1 ? distinct.iterator().next() : null;
+    private static String chatKey(String account, String username) {
+        return (account == null ? "" : account) + "\0" + username;
     }
 
     // ------------------------------------------------------- §5.3 / §5.5 messages
@@ -124,15 +122,28 @@ public class QueryService {
     public CursorPageVO<QueryVOs.MessageVO> messages(String chatUsername, String createTimeAfter,
                                                      String createTimeBefore, String senderUsername,
                                                      String typeName, String cursor, Integer limit) {
+        return messages(chatUsername, null, createTimeAfter, createTimeBefore, senderUsername, typeName, cursor, limit);
+    }
+
+    /** 消息流加可选来源账号：只返回该内部账号上报过的消息；空白账号等同不过滤。 */
+    public CursorPageVO<QueryVOs.MessageVO> messages(String chatUsername, String account, String createTimeAfter,
+                                                     String createTimeBefore, String senderUsername,
+                                                     String typeName, String cursor, Integer limit) {
         String chat = requireChatUsername(chatUsername);
+        String accountFilter = trimToNull(account);
         CursorCodec.Key key = decodeCursor(cursor);
-        // 存在性只判首屏（带 cursor 时该 chat 已在上一页出现过，不必再花一次 count）
-        if (key == null && messageQueryMapper.countByChat(chat) == 0) {
-            throw notFound("chat_username 不存在: " + chat);
+        // 存在性只判首屏（带 cursor 时该 chat 已在上一页出现过，不必再花一次 count）；
+        // 指定账号时，会话本身有其它账号的消息也不能算存在
+        if (key == null) {
+            long count = accountFilter == null ? messageQueryMapper.countByChat(chat)
+                    : messageQueryMapper.countByChatAndAccount(chat, accountFilter);
+            if (count == 0) {
+                throw notFound("chat_username 不存在: " + chat);
+            }
         }
         int size = cursorLimit(limit);
         List<WxMessageQueryMapper.MessageRow> rows = messageQueryMapper.pageMessages(chat,
-                trimToNull(senderUsername), trimToNull(typeName), null, null,
+                trimToNull(senderUsername), trimToNull(typeName), accountFilter, null,
                 parseTime(createTimeAfter, "create_time_after"),
                 parseTime(createTimeBefore, "create_time_before"),
                 key == null ? null : key.createTime(), key == null ? null : key.id(),

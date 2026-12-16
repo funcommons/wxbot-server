@@ -7,7 +7,9 @@
 //    顶栏左右两簇不互相挤、右侧不出视口。
 // 2. 触控设备上（手机 / 平板 / 手机横屏）每一页的可点控件热区都 ≥ 44×44（Fc SDK 规范 §2.1）。
 // 3. 在手机 / 平板宽度上把每个弹窗 / 抽屉打开一次，要求它不宽于视口（手机上另查弹窗里的热区）；手机上再走一遍
-//    菜单钮 → 抽屉 → 点菜单项、聊天页 列表 → 会话 → 返回。
+//    菜单钮 → 抽屉 → 点菜单项、聊天页 列表 → 会话 → 返回。订阅表单另量：空的、带着两行条件与摊开的「更多条件」、
+//    叠在上面的「选择会话」弹窗（中英文各一遍）；844×390 横屏再量一次表单——高度只有 390，正文自己滚动，
+//    底栏的「保存」必须一直在视口里。
 // 4. 语言：切到英文即时生效并记进 localStorage（重新载入还在）、Element Plus 自带文案跟着走；英文界面在手机与
 //    桌面两个视口各巡一遍不溢出，手机上再开两个弹窗看放不放得下；最后切回中文。
 // 任一项不通过 → exit 1。依赖 devDependency puppeteer-core + 本机 Chrome。
@@ -18,7 +20,7 @@ const BASE = process.argv[2] || 'http://127.0.0.1:8080'
 const UI = process.env.UI_BASE || BASE
 const TOKEN = process.env.WXUW_ADMIN_UI_TOKEN || 'wxbot-admin-2026'
 const CHROME = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
-const PAGES = ['dashboard', 'chats', 'subscriptions', 'consumers', 'tokens', 'tasks', 'messages', 'contacts']
+const PAGES = ['dashboard', 'chats', 'subscriptions', 'records', 'consumers', 'tokens', 'tasks', 'messages', 'contacts']
 /** 算「可点控件」的元素（与 App.vue 里触控热区那一段 CSS 管的是同一批）。 */
 const TOUCH_SEL = ['button', 'a[href]', '[role="menuitem"]', '[role="switch"]', '[role="tab"]', '[role="checkbox"]',
   '[role="radio"]', '.el-select__wrapper', '.el-input__wrapper', '.el-textarea__inner', '.el-pager li', '.sess-item',
@@ -107,8 +109,10 @@ const touchAudit = (page, scope = '') => page.evaluate(({ SEL, scope }) => {
 /**
  * 打开一个浮层并量它是否在视口内、内容是否横向溢出；关掉它。
  * touch = true 时再查一遍里面的可点控件热区（手机上）。
+ * close = false 时量完不关（调用方还要在同一个弹窗上继续量，最后自己按 Esc）。
+ * 几个弹窗叠着时量的是最后打开的那个（DOM 里排在最后）；按 Esc 也只关掉这一层。
  */
-async function overlayFits(page, name, touch = false) {
+async function overlayFits(page, name, touch = false, close = true) {
   await page.waitForFunction(() => [...document.querySelectorAll('.el-dialog, .el-drawer')]
     .some((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'), { timeout: 5000 }).catch(() => {})
   await sleep(900)                                   // 等打开动画走完再量
@@ -141,8 +145,10 @@ async function overlayFits(page, name, touch = false) {
     check(a !== null && a.bad.length === 0,
       `${name}：${m.kind}里的可点控件 ${a?.total ?? 0} 个${a && a.bad.length === 0 ? '都 ≥ 44×44' : `，不到 44 的有 ${a?.bad.length} 个：${(a?.bad ?? []).slice(0, 4).join('、')}`}`)
   }
-  await page.keyboard.press('Escape')
-  await sleep(800)
+  if (close) {
+    await page.keyboard.press('Escape')
+    await sleep(800)
+  }
 }
 
 /** 巡一遍 8 个页面：不溢出 + 侧栏形态；触控设备上再查热区。 */
@@ -266,7 +272,7 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
     await clickSel(page, '.lang-btn')
     await sleep(1800)
     const en1 = await uiLang(page)
-    check(en1.lang === 'en-US' && en1.stored === 'en-US' && en1.title === 'Token Mgmt' && en1.firstNav === 'Dashboard' && en1.langBtn === '中文',
+    check(en1.lang === 'en-US' && en1.stored === 'en-US' && en1.title === 'Accounts' && en1.firstNav === 'Dashboard' && en1.langBtn === '中文',
       `${L} 点「English」即时切换：<html lang> ${en1.lang}，顶栏「${en1.title}」，侧栏首项「${en1.firstNav}」，开关变成「${en1.langBtn}」，已记进 localStorage（${en1.stored}）`)
     const epEn = await epText(page)
     check(/Total/.test(epEn.total) && /Go to/.test(epEn.goto),
@@ -300,6 +306,15 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
   await go(page, '/subscriptions')
   await clickText(page, '新建订阅')
   await overlayFits(page, `${L} 订阅：新建`, touch)
+  // 重新打开，点出「选择会话」弹窗（叠在表单上）：overlayFits 量的是最后打开的那个，它结尾的 Esc 也只关这一层；
+  // 接着在表单里加两行条件、摊开「更多条件」再量一次——三列的条件行在这个宽度下放不放得下、热区够不够
+  await clickText(page, '新建订阅')
+  await sleep(700)
+  await clickText(page, '选择会话', '.el-dialog button', true)
+  await overlayFits(page, `${L} 订阅：选择会话`, touch)
+  for (const label of ['添加群聊条件', '添加联系人条件']) await clickText(page, label, 'button', true)
+  await clickText(page, '更多条件', '.el-dialog summary', true)
+  await overlayFits(page, `${L} 订阅：新建（带条件行）`, touch)
   await go(page, '/tasks')
   if (await clickText(page, '执行历史')) await overlayFits(page, `${L} 任务：执行历史（抽屉）`, touch)
   await go(page, '/chats')
@@ -346,7 +361,7 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
     const r = d.getBoundingClientRect()
     return { w: Math.round(r.width), items: [...d.querySelectorAll('.el-menu-item')].filter((n) => n.textContent.trim()).length }
   })
-  check(drawer !== null && drawer.items === 8, `${L} 菜单钮打开侧栏抽屉（宽 ${drawer?.w}px，菜单 ${drawer?.items} 项）`)
+  check(drawer !== null && drawer.items === 9, `${L} 菜单钮打开侧栏抽屉（宽 ${drawer?.w}px，菜单 ${drawer?.items} 项）`)
   {
     const a = await touchAudit(page, 'overlay')
     check(a !== null && a.bad.length === 0,
@@ -365,7 +380,14 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
   check(after.path.endsWith('/chats') && !after.drawerOpen && after.list === 'flex' && after.chat === 'none',
     `${L} 点菜单项「聊天」→ 关抽屉、进聊天页、先看会话列表`)
   check(after.listWidth === w, `${L} 会话列表占满整宽（${after.listWidth}px）`)
-  await clickSel(page, '.sess-item')
+  // 进的是本次巡检造的那个会话（26 条消息）：别的探针刚往别的会话里上报过消息时，列表第一条就不是它了，
+  // 点进一条只有一两条消息的会话，下面「落在最新一条」「接着刚才读到的地方」两项都验不了——按用户名点它
+  const viaSeed = await page.evaluate((user) => {
+    const el = [...document.querySelectorAll('.sess-item')].find((n) => n.getClientRects().length && n.getAttribute('data-user') === user)
+    if (!el) return false
+    el.click()
+    return true
+  }, SEED_CHAT)
   await sleep(1200)
   const inChat = await page.evaluate(() => ({
     list: getComputedStyle(document.querySelector('.wx-list')).display,
@@ -374,8 +396,8 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
     composerBottom: Math.round(document.querySelector('.chat-composer')?.getBoundingClientRect().bottom ?? 0),
     vh: window.innerHeight,
   }))
-  check(inChat.list === 'none' && inChat.chat === 'flex' && inChat.back && inChat.composerBottom <= inChat.vh,
-    `${L} 点一个会话 → 进聊天区（带返回钮），输入区在视口内`)
+  check(inChat.list === 'none' && inChat.chat === 'flex' && inChat.back && inChat.composerBottom <= inChat.vh && viaSeed,
+    `${L} 点会话列表里的会话${viaSeed ? '（巡检造的那个 26 条消息的会话）' : `（列表里没找到巡检造的会话 ${SEED_CHAT}，点的是第一条）`} → 进聊天区（带返回钮），输入区在视口内`)
   // 进聊天区要落在最新一条消息上：进页面时默认选中的首个会话是在聊天区藏着的时候（display:none）加载的，
   // 那时「贴底」落空——点进去得补上。首个会话恰好没有消息就换一个有消息的再看
   const pinState = () => page.evaluate(() => {
@@ -435,6 +457,13 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
   await go(page, '/subscriptions')
   await clickText(page, 'New subscription')
   await overlayFits(page, `${L} 英文 Subscriptions：New subscription`, touch)
+  await clickText(page, 'New subscription')
+  await sleep(700)
+  await clickText(page, 'Pick chats', '.el-dialog button', true)
+  await overlayFits(page, `${L} 英文 Subscriptions：Pick chats`, touch)
+  for (const label of ['Add group condition', 'Add contact condition']) await clickText(page, label, 'button', true)
+  await clickText(page, 'More conditions', '.el-dialog summary', true)
+  await overlayFits(page, `${L} 英文 Subscriptions：New subscription（带条件行）`, touch)
   await go(page, '/dashboard')
   await clickSel(page, '.lang-btn')
   await sleep(1500)
@@ -457,6 +486,28 @@ for (const [w, h] of [[390, 844], [768, 1024], [1024, 768], [1440, 900]]) {
   })
   check(chat.composerH > 0 && chat.composerBottom <= chat.vh && chat.mainOverflowY === 0,
     `${L} 横屏聊天页：输入区在视口内（高 ${chat.composerH}px，底 ${chat.composerBottom} / 视口 ${chat.vh}），消息区内部滚动（正文纵向溢出 ${chat.mainOverflowY}px）`)
+  // 订阅表单：高度只有 390，把收起的分区全摊开——正文自己滚动，底栏的「保存」不能被挤出视口，也不跟着正文滚
+  await go(page, '/subscriptions')
+  await clickText(page, '新建订阅')
+  await sleep(700)
+  for (const label of ['添加群聊条件', '添加联系人条件']) await clickText(page, label, 'button', true)
+  for (const label of ['投递设置', '更多条件', '查看 JSON']) await clickText(page, label, '.el-dialog summary', true)
+  await overlayFits(page, `${L} 横屏 订阅：新建（摊开全部）`, true, false)      // 先不关：下面还要量底栏
+  const foot = await page.evaluate(() => {
+    const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+    const el = [...document.querySelectorAll('.el-dialog')].filter(visible).pop()
+    const save = el && [...el.querySelectorAll('.el-dialog__footer button')].find((b) => b.textContent.trim() === '保存')
+    const body = el && el.querySelector('.el-dialog__body')
+    const before = save && save.getBoundingClientRect()
+    if (body) body.scrollTop = body.scrollHeight                 // 正文滚到底：底栏不该动
+    const after = save && save.getBoundingClientRect()
+    return { vh: innerHeight, top: Math.round(after?.top ?? -1), bottom: Math.round(after?.bottom ?? -1),
+      moved: Math.round((after?.top ?? 0) - (before?.top ?? 0)), scrolled: Boolean(body) && body.scrollTop > 0 }
+  })
+  check(foot.bottom > 0 && foot.top >= 0 && foot.bottom <= foot.vh && foot.moved === 0 && foot.scrolled,
+    `${L} 横屏订阅表单：正文再长「保存」也在视口里（${foot.top}→${foot.bottom} / 视口 ${foot.vh}），正文自己滚动（滚到底后底栏动了 ${foot.moved}px）`)
+  await page.keyboard.press('Escape')
+  await sleep(800)
   await page.close()
 }
 await browser.close()

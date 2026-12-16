@@ -1,5 +1,5 @@
 // 管理台无障碍巡检（真实浏览器 + 已运行的服务端；只读为主——除了「纯键盘新建消费者」那一段，建一个带前缀的测试
-// 消费者，跑完删掉；另造两个带前缀的测试会话）：
+// 消费者，跑完删掉；另造两个带前缀的测试会话，以及给「编辑订阅」弹窗巡检用的一对带前缀的消费者 + 订阅，跑完删掉）：
 //   node scripts/a11y-check.mjs [baseUrl]
 //     UI_BASE=http://localhost:5173 node scripts/a11y-check.mjs http://127.0.0.1:8080   # 开发服务器上的页面
 //
@@ -10,16 +10,23 @@
 // 2. 品牌与配色：外观弹层能切 8 个品牌 × 明 / 暗 2 种配色，共 16 种组合——每种组合下挑 4 个代表页面再查一遍 ①②③。
 //    其中 ldx2 / apple / manyun 三个品牌主色偏亮，品牌自己定的「主色上的白字」不到 4.5:1（apple 的次要文字色还带
 //    透明度）：这几类单列在结论里，不计入不通过；其余问题照常判。
-// 3. 弹窗 / 抽屉打开时把 ①②③ 再查一遍（桌面 9 个、手机 6 个），并要求浮层自己有名称。
+// 3. 弹窗 / 抽屉打开时把 ①②③ 再查一遍（清单见该节开头：亮色桌面 12 个、手机 7 个；默认品牌暗色桌面 2 个、手机 1 个），
+//    并要求浮层自己有名称。
 // 4. Tab 走查（桌面中文、手机中文）：每页用 Tab 把整页走一遍——第一站是「跳到正文」，回车后焦点进正文；
 //    每个落点都看得见焦点标记（拿掉焦点再放回去，前后必须长得不一样）、都在视口里。
 // 5. 纯键盘走通聊天页：会话列表 ↑ / ↓ 换会话（焦点跟着走）、消息区 ↓ 走到气泡、回车开消息详情、
 //    再回车开联系人名片、← 把焦点交给发送者头像、标题回车开会话详情；任务页分段筛选 → 换选项；
-//    概览入库趋势图 ← / Home / End 逐日读数（高亮、明细、读屏播报跟着换），分段控件切表格视图。
+//    概览入库趋势图 ← / Home / End 逐日读数（高亮、明细、读屏播报跟着换），分段控件切表格视图；
+//    订阅表单上叠着「选择会话」时 Esc 一层一层关，每关一层焦点回到打开它的按钮（新建、编辑各走一遍）。
 // 6. 纯键盘新建一个消费者（Tab / 输入 / 空格 / 回车，全程不点鼠标），建完经接口删掉。
-// 7. axe-core 独立审计（可选，2 项）：30 个状态（登录页 + 8 个页面 × 明 / 暗 + 8 个手机页 + 5 个浮层）跑 axe 的缺省规则集
+// 7. axe-core 独立审计（可选，2 项）：35 个状态（登录页 + 8 个页面 × 明 / 暗 + 8 个手机页 + 10 个浮层）跑 axe 的缺省规则集
 //    （WCAG 2.0–2.2 的 A / AA + best-practice），违例节点必须是 0。axe-core 不是项目依赖：环境变量 AXE_PATH 指到 axe.min.js、
-//    或 node_modules 里有 axe-core（npm i --no-save axe-core）才跑，否则打印一行 SKIP（这时是 124 项，跑了是 126 项）。
+//    或 node_modules 里有 axe-core（npm i --no-save axe-core）才跑，否则打印一行 SKIP（SKIP 那一行不是断言：这一节正好是 2 项）。
+//
+// 一遍输出多少行断言（数的是实际打印的行数；少一行就对照这里看是哪一节）：
+//   造数 2（测试会话 1 + 编辑弹窗用的订阅 1）+ 第 1 节 46（5 种配置 ×（登录页 1 + 8 个页面）+ 暗色生效 1）
+//   + 第 2 节 16（8 个品牌 × 明 / 暗）+ 第 3 节 22（亮色桌面 12 + 手机 7 + 暗色桌面 2 + 手机 1）+ 第 4 节 20（2 种配置 ×（概览 3 + 其余 7 个页面））
+//   + 第 5 节 23 + 第 6 节 8 + 收尾 3（编辑弹窗用的订阅与消费者、测试账号、脚本异常）= 140；跑了 axe 再加 2 = 142。
 // 任一项不通过 → exit 1。依赖 devDependency puppeteer-core + 本机 Chrome。
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -31,11 +38,11 @@ const BASE = process.argv[2] || 'http://127.0.0.1:8080'
 const UI = process.env.UI_BASE || BASE
 const TOKEN = process.env.WXUW_ADMIN_UI_TOKEN || 'wxbot-admin-2026'
 const CHROME = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
-const PAGES = ['dashboard', 'chats', 'subscriptions', 'consumers', 'tokens', 'tasks', 'messages', 'contacts']
+const PAGES = ['dashboard', 'chats', 'subscriptions', 'records', 'consumers', 'tokens', 'tasks', 'messages', 'contacts']
 /** 每个页面在侧栏里的名字（= 标签页标题的前半段）。 */
 const TITLES = {
-  'zh-CN': { dashboard: '概览', chats: '聊天', subscriptions: '订阅', consumers: '消费者', tokens: 'Token 管理', tasks: '任务', messages: '消息', contacts: '通讯录' },
-  'en-US': { dashboard: 'Dashboard', chats: 'Chats', subscriptions: 'Subscriptions', consumers: 'Consumers', tokens: 'Token Mgmt', tasks: 'Tasks', messages: 'Messages', contacts: 'Contacts' },
+  'zh-CN': { dashboard: '概览', chats: '聊天', subscriptions: '订阅', records: '订阅记录', consumers: '消费者', tokens: '微信账号', tasks: '任务', messages: '消息', contacts: '通讯录' },
+  'en-US': { dashboard: 'Dashboard', chats: 'Chats', subscriptions: 'Subscriptions', records: 'Records', consumers: 'Consumers', tokens: 'Accounts', tasks: 'Tasks', messages: 'Messages', contacts: 'Contacts' },
 }
 const CONFIGS = [
   { w: 1440, h: 900, theme: 'light', locale: 'zh-CN', tag: '[桌面·亮·中]' },
@@ -44,6 +51,8 @@ const CONFIGS = [
   { w: 390, h: 844, theme: 'light', locale: 'zh-CN', tag: '[手机·亮·中]' },
   { w: 390, h: 844, theme: 'light', locale: 'en-US', tag: '[手机·亮·英]' },
 ]
+/** 手机暗色：只有第 3 节的订阅弹窗用到，不进上面的 5 种配置。 */
+const MOBILE_DARK = { w: 390, h: 844, theme: 'dark', locale: 'zh-CN', tag: '[手机·暗·中]' }
 /** 外观弹层里能切的品牌（与 admin-ui/src/components/sdk/theme/brands.ts 一致）。 */
 const BRANDS = ['ldx2', 'apple', 'google', 'mchuan', 'manyun', 'acme', 'microsoft', 'vonnex']
 const BRAND_PAGES = ['dashboard', 'chats', 'subscriptions', 'tasks']
@@ -71,6 +80,17 @@ const clickSel = (page, sel) => page.evaluate((s) => {
   el.click()
   return true
 }, sel)
+/** 表格里包含 needle 的那一行的行内按钮（按钮文字全等）；没有这一行 / 这个按钮返回 false。 */
+const clickRowButtonOf = (page, needle, label) => page.evaluate(({ needle, label }) => {
+  const tr = [...document.querySelectorAll('.el-table__body tr')]
+    .find((t) => t.getClientRects().length && t.textContent.includes(needle))
+  const b = tr && [...tr.querySelectorAll('button')].find((x) => x.textContent.trim() === label)
+  if (!b) return false
+  b.click()
+  return true
+}, { needle, label })
+/** 消息详情开着的时候点它底栏的「查看联系人」（按钮文字全等）：名片叠在消息详情上打开。 */
+const openContactCard = (page) => clickText(page, '查看联系人', '.el-dialog button', true)
 
 /** 打开页面并等它把数据取回来（顶栏的连接徽标有字了 + 一点余量）。 */
 async function go(page, path, query = '') {
@@ -217,6 +237,26 @@ const KB_CONS = `msge2e_kb${TS}`
   check(reported.code === 0, `造数：两个各有 6 条消息的测试会话（${SEED_CHATS.join('、')}；${reported.code} ${reported.message ?? ''}）`)
 }
 
+// ---- 造一棵给「编辑订阅」弹窗巡检用的订阅：条件给全（已选会话 / 群聊 / 联系人 / 发送者 / 类型 / 关键字 / 不含撤回），
+//      第 3 节与 axe 那一节的「订阅：编辑」共用；它 id 最大、排在订阅列表第一行。结尾经接口删掉（先删订阅再删消费者）。
+//      回调地址不给：带地址的订阅创建时要过 SSRF 闸（要解析域名），巡检不该依赖外网。
+const EDIT_CONS = `msge2e_a11ysub${TS}`
+const EDIT_SUB_NAME = `msge2e_a11ysubn${TS}`
+let editConsId = ''
+let editSubId = ''
+{
+  const cons = await push('consumer.create', { name: EDIT_CONS })
+  editConsId = String(cons.data?.id ?? '')
+  const sub = editConsId ? await push('subscription.create', {
+    consumer_id: editConsId, name: EDIT_SUB_NAME, delivery_mode: 'POLL',
+    filter: { chats: [`msge2e_a11ysubc${TS}`], groups: [{ name: 'x*' }], contacts: [{ remark: 'y' }],
+      senders: ['s'], type_codes: ['1'], keyword: 'k', include_revoked: false },
+  }) : { code: -1 }
+  editSubId = String(sub.data?.subscription?.id ?? '')
+  check(cons.code === 0 && sub.code === 0 && Boolean(editSubId),
+    `造数：一棵给编辑弹窗巡检用的订阅（消费者 ${EDIT_CONS}；${cons.code} / ${sub.code} ${sub.message ?? ''}）`)
+}
+
 // =====================================================================================================
 // 1. 静态巡检：5 种配置 × （登录页 + 8 个页面）
 // =====================================================================================================
@@ -282,7 +322,13 @@ for (const cfg of CONFIGS) {
 }
 
 // =====================================================================================================
-// 3. 浮层：打开时再查一遍（桌面 9 个、手机 6 个）
+// 3. 浮层：打开时再查一遍（数的是实际打印的行数）
+//    桌面亮色 12：Token 注册账号 / 新建注册码、消费者 新建、订阅 选择会话 / 新建 / 编辑、任务 执行历史（抽屉）、
+//          聊天 会话详情（抽屉）/ 联系人名片 / 消息详情、消息 会话消息（抽屉）、外观（弹层）
+//    手机亮色 7：侧栏抽屉、外观（抽屉）、消费者 新建、Token 注册账号、聊天 会话详情（抽屉）、订阅 选择会话 / 新建
+//    桌面暗色 2（默认品牌）：订阅 编辑 / 选择会话；手机暗色 1：订阅 新建——
+//          浅色阶文字、半透明标签的底色在暗色下是另一套值，亮色下过了不等于暗色下也过
+//    （第 6 节另有「消费者：删除确认」1 个）
 // =====================================================================================================
 async function openChatWithBubbles(page) {
   for (let i = 0; i < 8; i++) {
@@ -305,9 +351,20 @@ async function openChatWithBubbles(page) {
   await go(page, '/consumers')
   await clickText(page, '新建消费者')
   await overlayAudit(page, '消费者：新建', tag)
+  // 订阅：表单里的条件行、选 WEBHOOK 才出现的地址框、收起的三个分区、选择会话弹窗都要巡——先都摊开。
+  // 两个弹窗叠着时 overlayAudit 查的是最后打开的那个（DOM 里排在最后）；它结尾的 Esc 只关掉这一层，下面的表单还开着
   await go(page, '/subscriptions')
   await clickText(page, '新建订阅')
+  await sleep(900)
+  for (const label of ['添加群聊条件', '添加联系人条件']) await clickText(page, label, 'button', true)
+  await clickText(page, 'WEBHOOK 推送', '.el-dialog [role="radio"]', true)
+  for (const label of ['投递设置', '更多条件', '查看 JSON']) await clickText(page, label, '.el-dialog summary', true)
+  await clickText(page, '选择会话', '.el-dialog button', true)
+  await overlayAudit(page, '订阅：选择会话', tag)
   await overlayAudit(page, '订阅：新建', tag)
+  // 编辑：文件开头用接口造的那棵一次性订阅 id 最大，排在列表第一行（编辑时「投递设置」「更多条件」本来就是摊开的）
+  await go(page, '/subscriptions')
+  if (await clickRowButtonOf(page, EDIT_SUB_NAME, '编辑')) await overlayAudit(page, '订阅：编辑', tag)
   await go(page, '/tasks')
   if (await clickText(page, '执行历史')) await overlayAudit(page, '任务：执行历史（抽屉）', tag)
   await go(page, '/chats')
@@ -315,10 +372,14 @@ async function openChatWithBubbles(page) {
   await clickSel(page, '.wx-chat-title')
   await overlayAudit(page, '聊天：会话详情（抽屉）', tag)
   await clickSel(page, '.chat-bubble')
+  await sleep(900)
+  // 名片是从消息详情底栏的「查看联系人」打开的、叠在它上面：消息详情还开着的时候先开名片巡一遍——
+  // overlayAudit 结尾的 Esc 只关最上面这一层，消息详情还开着，接着巡它。
+  // （早先的写法是先巡消息详情——结尾的 Esc 把它关了——再去点它底栏的按钮，永远点不到，这一层就漏巡了；
+  //   现在打不开要报不通过，不能再悄悄跳过。）
+  if (await openContactCard(page)) await overlayAudit(page, '聊天：联系人名片', tag)
+  else check(false, `${tag} 聊天：联系人名片：没打开（点消息详情底栏的「查看联系人」没点到）`)
   await overlayAudit(page, '聊天：消息详情', tag)
-  if (await clickText(page, '查看联系人')) await overlayAudit(page, '聊天：联系人名片', tag)
-  await page.keyboard.press('Escape')               // 消息详情还开着
-  await sleep(600)
   await go(page, '/messages')
   if (await clickSel(page, '.el-table__body tr td')) await overlayAudit(page, '消息：会话消息（抽屉）', tag)
   // 外观弹层（桌面是气泡）
@@ -346,6 +407,38 @@ async function openChatWithBubbles(page) {
   await sleep(1500)
   await clickSel(page, '.wx-chat-title')
   await overlayAudit(page, '聊天：会话详情（抽屉）', tag)
+  // 订阅：全屏的新建表单带着两行条件，以及叠在上面的选择会话弹窗
+  await go(page, '/subscriptions')
+  await clickText(page, '新建订阅')
+  await sleep(900)
+  for (const label of ['添加群聊条件', '添加联系人条件']) await clickText(page, label, 'button', true)
+  await clickText(page, '选择会话', '.el-dialog button', true)
+  await overlayAudit(page, '订阅：选择会话', tag)
+  await overlayAudit(page, '订阅：新建', tag)
+  await closePage(page)
+}
+// ---- 暗色（默认品牌）：订阅的弹窗在深色底上再查一遍
+{
+  const cfg = CONFIGS[1]
+  const page = await newPage(cfg.w, cfg.h, cfg.locale)
+  const tag = cfg.tag
+  await go(page, '/subscriptions', '&theme=dark')
+  if (await clickRowButtonOf(page, EDIT_SUB_NAME, '编辑')) await overlayAudit(page, '订阅：编辑（暗色）', tag)
+  await clickText(page, '新建订阅')
+  await sleep(900)
+  await clickText(page, '选择会话', '.el-dialog button', true)
+  await overlayAudit(page, '订阅：选择会话（暗色）', tag)
+  await closePage(page)
+}
+{
+  const cfg = MOBILE_DARK
+  const page = await newPage(cfg.w, cfg.h, cfg.locale)
+  await go(page, '/subscriptions', '&theme=dark')
+  await clickText(page, '新建订阅')
+  await sleep(900)
+  for (const label of ['添加群聊条件', '添加联系人条件']) await clickText(page, label, 'button', true)
+  await clickText(page, '更多条件', '.el-dialog summary', true)
+  await overlayAudit(page, '订阅：新建（暗色）', cfg.tag)
   await closePage(page)
 }
 
@@ -536,6 +629,71 @@ for (const cfg of [CONFIGS[0], CONFIGS[3]]) {
   }))
   check(trendTable.view === '表格' && trendTable.rows === 14 && trendTable.first.includes('今天'),
     `${tag} 趋势图的分段控件按 →：切到「${trendTable.view}」视图（${trendTable.rows} 行，第一行是今天）`)
+
+  // 订阅表单上叠着「选择会话」：Esc 一层一层关——每关一层，焦点回到打开它的那个按钮。纯键盘：聚焦按钮 + 回车打开
+  // （鼠标点开的弹窗关掉以后焦点回到打开前的位置，不一定是按钮，所以这里必须走键盘）；在弹窗里 Tab 一下再按 Esc，
+  // 焦点不在触发按钮上，才看得出「焦点是回到按钮」而不是「没动过」
+  await go(page, '/subscriptions')
+  /** 聚焦文字全等的可见按钮（selector 里找）并回车；找不到 / 聚不上返回 false。 */
+  const pressOn = async (text, selector = 'button') => {
+    const on = await page.evaluate(({ text, selector }) => {
+      const norm = (s) => s.replace(/\s+/g, ' ').trim()
+      const el = [...document.querySelectorAll(selector)].find((n) => n.getClientRects().length && norm(n.textContent) === text)
+      if (!el) return false
+      el.focus()
+      return document.activeElement === el
+    }, { text, selector })
+    if (on) await page.keyboard.press('Enter')
+    return on
+  }
+  /** 等最上面那个弹窗的标题变成 title（最多 5 秒）。 */
+  const waitTop = async (title) => page.waitForFunction((title) => {
+    const d = [...document.querySelectorAll('.el-dialog')].filter((el) => el.getClientRects().length > 0).pop()
+    return (d?.querySelector('.el-dialog__title')?.textContent || '').trim() === title
+  }, { timeout: 5000 }, title).then(() => true).catch(() => false)
+  const layers = () => page.evaluate(() => ({
+    open: [...document.querySelectorAll('.el-dialog, .el-drawer')]
+      .filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')
+      .map((el) => (el.querySelector('.el-dialog__title, .el-drawer__title')?.textContent || '').trim()),
+    focus: (document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent || '').replace(/\s+/g, ' ').trim(),
+  }))
+  /** 按一下 Esc 并核对：只关掉最上面一层（还开着的标题依次是 openWant），焦点落在文字是 focusWant 的按钮上。 */
+  const escOnce = async (name, nth, openWant, focusWant) => {
+    await page.keyboard.press('Escape')
+    await sleep(800)
+    const s = await layers()
+    check(s.open.join(' + ') === openWant && s.focus === focusWant,
+      `${tag} ${name}：第 ${nth} 下 Esc ${openWant ? `只关最上面一层，下面的「${openWant}」还开着` : '把最后一层也关了'}，焦点回到「${focusWant}」`
+      + `（实际${s.open.length ? `还开着「${s.open.join(' + ')}」` : '都没开'}，焦点在${s.focus ? `「${s.focus}」` : '没有文字的元素上'}）`)
+  }
+  // 新建：回车开「新建订阅」→ 回车开「选择会话」→ Tab 一下 → Esc × 2
+  const opened1 = await pressOn('新建订阅') && await waitTop('新建订阅')
+    && await pressOn('选择会话', '.el-dialog button') && await waitTop('选择会话')
+  await sleep(900)
+  check(opened1 && (await layers()).open.join(' + ') === '新建订阅 + 选择会话',
+    `${tag} 回车开「新建订阅」、再回车开「选择会话」：两层叠着${opened1 ? '' : '（没打开）'}`)
+  await page.keyboard.press('Tab')
+  await sleep(250)
+  await escOnce('「选择会话」叠在「新建订阅」上', 1, '新建订阅', '选择会话')
+  await escOnce('「新建订阅」', 2, '', '新建订阅')
+  // 编辑：回车开那一行的「编辑」→ 回车开「更换」（已选了会话时按钮叫这个）→ Tab 一下 → Esc × 2
+  const rowEdit = await page.evaluate((needle) => {
+    const tr = [...document.querySelectorAll('.el-table__body tr')]
+      .find((t) => t.getClientRects().length && t.textContent.includes(needle))
+    const b = tr && [...tr.querySelectorAll('button')].find((x) => x.textContent.trim() === '编辑')
+    if (!b) return false
+    b.focus()
+    return document.activeElement === b
+  }, EDIT_SUB_NAME)
+  if (rowEdit) await page.keyboard.press('Enter')
+  const opened2 = rowEdit && await waitTop('编辑订阅') && await pressOn('更换', '.el-dialog button') && await waitTop('选择会话')
+  await sleep(900)
+  check(opened2 && (await layers()).open.join(' + ') === '编辑订阅 + 选择会话',
+    `${tag} 回车开那一行的「编辑」、再回车开「更换」：两层叠着${opened2 ? '' : '（没打开）'}`)
+  await page.keyboard.press('Tab')
+  await sleep(250)
+  await escOnce('「选择会话」叠在「编辑订阅」上', 1, '编辑订阅', '更换')
+  await escOnce('「编辑订阅」', 2, '', '编辑')
   await closePage(page)
 }
 
@@ -596,7 +754,9 @@ for (const cfg of [CONFIGS[0], CONFIGS[3]]) {
 // =====================================================================================================
 // axe-core 不在项目的依赖里（前端技术栈之外的库要走审核）：环境里有就跑——环境变量 AXE_PATH 指到 axe.min.js，
 // 或者 node_modules 里有 axe-core（在 admin-ui 下 npm i --no-save axe-core）；没有就跳过这一节并写明原因。
-// 30 个状态：登录页 + 8 个页面 × 明 / 暗 + 8 个页面的手机版 + 5 个浮层；规则集是 axe 的缺省集（WCAG 2.0–2.2 的 A / AA + best-practice）。
+// 35 个状态：登录页 1 + 8 个页面 × 明 / 暗 16 + 8 个页面的手机版 8 + 浮层 10（Token 注册账号、消费者 新建、
+// 订阅 新建 / 选择会话 / 编辑、订阅 新建（暗色，三个分区摊开）、聊天 会话详情抽屉 / 联系人名片、概览 外观弹层、手机外观抽屉）；
+// 规则集是 axe 的缺省集（WCAG 2.0–2.2 的 A / AA + best-practice）。
 // 2026-11-28 第一次跑：292 个违例节点 / 9 条规则——FcTag 的 role="tag" 不是合法角色、每个标签都进了 Tab 顺序；
 // FcPopover 手机的触发器在真按钮外面又套了一个按钮；FcInput / FcSelect 的 aria-label 落在没有角色的 div 上；
 // EP 弹窗 / 抽屉的 <header> 是第二个页眉地标；登录页没有 main / h1；聊天页没有 h1、两个 aside 没有名称；
@@ -609,17 +769,51 @@ for (const cfg of [CONFIGS[0], CONFIGS[3]]) {
   if (!axePath || !existsSync(axePath)) {
     console.log('SKIP  axe-core 独立审计没跑：没找到 axe.min.js（环境变量 AXE_PATH 指到它，或在 admin-ui 下 npm i --no-save axe-core）')
   } else {
-    /** [名字, 页面, 宽, 高, 主题, 打开浮层：按钮文字；@title = 聊天页顶栏的会话标题] */
+    /**
+     * [名字, 页面, 宽, 高, 主题, 打开浮层的点击步骤]。最后一位是字符串 = 一步，是数组 = 依次点（见 openOverlay）；
+     * '新建订阅' 的浮层把收起的分区都摊开、条件行加两行、投递模式切到 WEBHOOK（地址框才会出现），一次把表单里的控件都审到。
+     */
     const AXE_STATES = [
       ['登录页', '/login', 1440, 900, 'light', ''],
       ...['light', 'dark'].flatMap((theme) => PAGES.map((p) => [p, `/${p}`, 1440, 900, theme, ''])),
       ...PAGES.map((p) => [`${p}（手机）`, `/${p}`, 390, 844, 'light', '']),
       ['Token 管理 · 弹窗「注册账号」', '/tokens', 1440, 900, 'light', '注册账号'],
       ['消费者 · 弹窗「新建消费者」', '/consumers', 1440, 900, 'light', '新建消费者'],
+      ['订阅 · 弹窗「新建订阅」', '/subscriptions', 1440, 900, 'light',
+        ['新建订阅', '添加群聊条件', '添加联系人条件', 'WEBHOOK 推送', '~投递设置', '~更多条件', '~查看 JSON']],
+      ['订阅 · 弹窗「选择会话」', '/subscriptions', 1440, 900, 'light', ['新建订阅', '添加群聊条件', '选择会话']],
+      ['订阅 · 弹窗「编辑订阅」', '/subscriptions', 1440, 900, 'light', '@edit-sub'],
       ['聊天 · 会话详情抽屉', '/chats', 1440, 900, 'light', '@title'],
+      ['聊天 · 联系人名片', '/chats', 1440, 900, 'light', '@card'],
       ['概览 · 外观弹层', '/dashboard', 1440, 900, 'light', '外观'],
       ['聊天（手机）· 外观抽屉', '/chats', 390, 844, 'light', '外观'],
+      // 暗色下的订阅表单：同一套控件、另一套颜色（浅色阶文字、半透明标签的底）
+      ['订阅 · 弹窗「新建订阅」（暗色）', '/subscriptions', 1440, 900, 'dark',
+        ['新建订阅', '添加群聊条件', '添加联系人条件', 'WEBHOOK 推送', '~投递设置', '~更多条件', '~查看 JSON']],
     ]
+    /**
+     * 按 overlay 打开要审计的浮层，返回每一步是否都点到了。overlay 是点击步骤（单个字符串 = 只有一步）：
+     * 普通文字 = 按文字点一个可见按钮（包含即中）；'@title' = 聊天页顶栏的会话标题；
+     * '@edit-sub' = 订阅列表里那次性订阅那一行的「编辑」（文件开头造的 EDIT_SUB_NAME）；'~文字' = 点文字相同的 <summary>（摊开收起的分区）；
+     * '@card' = 聊天页点一条气泡开消息详情，再点它底栏的「查看联系人」——名片叠在消息详情上，审的是最上面这层。
+     */
+    async function openOverlay(page, overlay) {
+      let ok = true
+      for (const step of Array.isArray(overlay) ? overlay : [overlay]) {
+        if (step === '@title') ok = (await clickSel(page, '.wx-chat-title')) && ok
+        else if (step === '@edit-sub') ok = (await clickRowButtonOf(page, EDIT_SUB_NAME, '编辑')) && ok
+        else if (step === '@card') {
+          await openChatWithBubbles(page)
+          ok = (await clickSel(page, '.chat-bubble')) && ok
+          await sleep(900)
+          ok = (await openContactCard(page)) && ok
+        }
+        else if (step.startsWith('~')) ok = (await clickText(page, step.slice(1), 'summary', true)) && ok
+        else ok = (await clickText(page, step)) && ok
+        await sleep(900)
+      }
+      return ok
+    }
     /** axe 判成「需人工复核」里已经复核过的几类（见下一条断言的说明）；除此之外冒出来的一律算问题。 */
     const REVIEWED = ['color-contrast', 'th-has-data-cells', 'label-content-name-mismatch', 'scrollable-region-focusable']
     const runs = []
@@ -628,7 +822,7 @@ for (const cfg of [CONFIGS[0], CONFIGS[3]]) {
       if (path !== '/login') await go(page, path, `&theme=${theme}`)
       let opened = true
       if (overlay) {
-        opened = overlay === '@title' ? await clickSel(page, '.wx-chat-title') : await clickText(page, overlay)
+        opened = await openOverlay(page, overlay)
         await sleep(1100)
       }
       await page.addScriptTag({ path: axePath })
@@ -658,7 +852,7 @@ for (const cfg of [CONFIGS[0], CONFIGS[3]]) {
       }
     }
     check(runs.length === AXE_STATES.length && broken.length === 0,
-      `axe-core ${runs[0]?.version} 独立审计：${runs.length} 个状态（登录页 + 8 个页面 × 明 / 暗 + 8 个手机页 + 5 个浮层），`
+      `axe-core ${runs[0]?.version} 独立审计：${runs.length} 个状态（登录页 + 8 个页面 × 明 / 暗 + 8 个手机页 + 10 个浮层），`
       + `违例节点合计 ${total} 个`
       + [...byRule.values()].map((v) => `\n       → [${v.impact}] ${v.id} ${v.help}（${v.count} 个节点；例：${v.sample}）`).join('')
       + runs.filter((r) => !r.opened).map((r) => `\n       → 浮层没打开：${r.name}`).join(''))
@@ -672,6 +866,11 @@ for (const cfg of [CONFIGS[0], CONFIGS[3]]) {
 }
 
 await browser.close()
+// 清理：编辑弹窗巡检用的订阅与消费者（先删订阅再删消费者）
+const editSubGone = editSubId ? await push('subscription.delete', { subscription_id: editSubId }) : { code: 0 }
+const editConsGone = editConsId ? await push('consumer.delete', { consumer_id: editConsId }) : { code: 0 }
+check(editSubGone.code === 0 && editConsGone.code === 0,
+  `清理编辑弹窗用的订阅与消费者（${editSubGone.code} / ${editConsGone.code}）`)
 const seedGone = await push('account.delete', { account: SEED_ACC })     // 清理：软删测试账号（消息留给 msg-check-cleanup.sql）
 check(seedGone.code === 0, `清理测试账号 ${SEED_ACC}（${seedGone.code} ${seedGone.message ?? ''}）`)
 check(pageErrors.length === 0, `全程无脚本异常（${pageErrors.slice(0, 2).join(' | ') || '无'}）`)
