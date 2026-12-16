@@ -5,7 +5,7 @@ import jakarta.validation.constraints.NotBlank;
 import java.time.LocalTime;
 
 /**
- * admin 任务/计划端点入参集合（TASK_DISPATCH §6）。字段驼峰，线上全局转 snake_case。
+ * admin 任务/计划端点入参集合。字段驼峰，线上全局转 snake_case。
  */
 public final class TaskAdminRequests {
 

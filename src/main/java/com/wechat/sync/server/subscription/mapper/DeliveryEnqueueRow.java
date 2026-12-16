@@ -5,7 +5,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * 触发钩子批量入队行（SUBSCRIPTION_DESIGN §3.1）：一条新消息 × 一个命中订阅 = 一行。
+ * 触发钩子批量入队行：一条新消息 × 一个命中订阅 = 一行。
  *
  * <p>{@code maxAttempts}/{@code leaseSeconds} 为<b>入队时订阅快照</b>（§2.3 去规范化：
  * 改订阅只影响新投递，认领 SQL 无需回 join 订阅表）。

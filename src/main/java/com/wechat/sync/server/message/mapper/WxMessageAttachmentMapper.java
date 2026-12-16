@@ -9,7 +9,7 @@ import org.apache.ibatis.annotations.Update;
 public interface WxMessageAttachmentMapper extends BaseMapper<WxMessageAttachmentEntity> {
 
     /**
-     * fb 行合并删除前把其附件改指保留行（SYNCH_PLAN §6.4「改指过去」同样适用于事务表）。
+     * fb 行合并删除前把其附件改指保留行（「改指过去」同样适用于事务表）。
      * 子查询与 UPDATE 同快照（PG 语义），已撞保留行 uk (message_id, kind, tier, sha256) 的附件跳过不迁，
      * 既不产生孤儿行也不触发唯一冲突；保留行已有同内容附件，元数据等价。
      *

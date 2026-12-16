@@ -10,10 +10,10 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_contact 行：关系层联系人（API_DESIGN §4.1 contacts / DB_DESIGN §5.3）。
+ * wx_contact 行：关系层联系人（contacts）。
  *
  * <p>按 {@code (account, username)} 存（部分唯一索引 uk 仅约束 {@code is_deleted=0}），不跨账号合并
- * （SYNCH_PLAN §6.5）。upsert 覆盖业务字段但保留 {@code id / created_at / tag_ids}——tag_ids 只由
+ * 。upsert 覆盖业务字段但保留 {@code id / created_at / tag_ids}——tag_ids 只由
  * 标签映射写，contacts 上报不清空它。主键雪花；{@code tag_ids INT[]} 走 {@link IntArrayTypeHandler}。
  */
 @Data
@@ -29,7 +29,7 @@ public class WxContactEntity {
     /** 全局身份：wxid_* / gh_* / xxx@chatroom */
     private String username;
 
-    /** CONTACT | STRANGER（API 收小写，服务端归一化大写，DB_DESIGN §8） */
+    /** CONTACT | STRANGER（API 收小写，服务端归一化大写） */
     private String source;
 
     /** 源侧本地 rowid，仅排障，不可做键 */
@@ -53,7 +53,7 @@ public class WxContactEntity {
 
     private String description;
 
-    /** wx_label_dict.id 集合（int4[] + GIN，筛选走 {@code tag_ids && ARRAY[?]}，DB_DESIGN §7） */
+    /** wx_label_dict.id 集合（int4[] + GIN，筛选走 {@code tag_ids && ARRAY[?]}） */
     @TableField(typeHandler = IntArrayTypeHandler.class)
     private int[] tagIds;
 

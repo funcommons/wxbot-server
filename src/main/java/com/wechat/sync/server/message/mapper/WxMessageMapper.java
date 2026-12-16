@@ -13,9 +13,9 @@ import java.util.List;
 public interface WxMessageMapper extends BaseMapper<WxMessageEntity> {
 
     /**
-     * seen_accounts 反算（SYNCH_PLAN §6.4）：口径恒等于
+     * seen_accounts 反算：口径恒等于
      * {@code count(DISTINCT wx_message_source_rel.account)}，幂等且和来源表永不漂移——
-     * 绝不用 {@code seen_accounts + 1}（重放同批会虚增，verify_dedup.sql §3 专门测过）。
+     * 绝不用 {@code seen_accounts + 1}（重放同批会虚增；已专门验证）。
      *
      * <p>批内 id 分块传入（每块 ≤{@code CHUNK}）避免 IN 列表过长；无命中行的 id 不产生 UPDATE。
      *

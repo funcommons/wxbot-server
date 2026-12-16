@@ -5,7 +5,7 @@ import com.wechat.sync.server.subscription.dto.SubscriptionAdminVOs.Subscription
 import java.util.Map;
 
 /**
- * 订阅域管理类消息的入参 / 回执记录集（SUBSCRIPTION_DESIGN §2 / §4 / §7）。字段驼峰，线上由
+ * 订阅域管理类消息的入参 / 回执记录集（§4 / §7）。字段驼峰，线上由
  * framework4j-web 全局转 snake_case。{@code consumer_id} / {@code subscription_id} 这类原路径参数
  * 在消息里是 data 的普通字段，随记录一起绑定后由处理器解析（非数字 → 10102）。
  */

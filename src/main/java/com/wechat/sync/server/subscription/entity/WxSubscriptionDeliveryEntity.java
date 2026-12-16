@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_subscription_delivery 行：投递队列（SUBSCRIPTION_DESIGN §2.3，核心表）——
+ * wx_subscription_delivery 行：投递队列（核心表）——
  * 一条消息 × 一个订阅 = 一行；{@code uk_wx_subscription_delivery_2}（非部分索引）是
  * fan-out 去重 + 投递幂等双闸门（触发钩子与兜底补扫都走 ON CONFLICT DO NOTHING 入队）。
  *
@@ -33,7 +33,7 @@ public class WxSubscriptionDeliveryEntity {
     /** wx_message.id（应用层保证） */
     private Long messageId;
 
-    /** PENDING | DISPATCHED | DELIVERED | DEAD（SUBSCRIPTION_DESIGN §4 状态机） */
+    /** PENDING | DISPATCHED | DELIVERED | DEAD（状态机） */
     private String status;
 
     /** 认领时 +1（口径同 wx_task）；≥ maxAttempts → DEAD */

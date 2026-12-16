@@ -9,7 +9,7 @@ import org.apache.ibatis.annotations.Update;
 import java.util.List;
 
 /**
- * wx_task Mapper：MP 通用 CRUD + 任务分发的带状态条件 SQL（TASK_DISPATCH §4）。
+ * wx_task Mapper：MP 通用 CRUD + 任务分发的带状态条件 SQL。
  *
  * <p>认领/物化用 {@code @Select} 执行 {@code UPDATE/INSERT .. RETURNING}（PG JDBC 对 RETURNING
  * 返回结果集，MyBatis 按方法返回类型 + map-underscore-to-camel-case 映射到实体）。
@@ -88,7 +88,7 @@ public interface WxTaskMapper extends BaseMapper<WxTaskEntity> {
                                            @Param("maxAttempts") Integer maxAttempts);
 
     /**
-     * FULL_SCAN '*' 轮转候选（§4.3 v1.1）：按「最久未全扫」排序。last_full_scan 取该会话各分片的
+     * FULL_SCAN '*' 轮转候选：按「最久未全扫」排序。last_full_scan 取该会话各分片的
      * 最小值（任一分片扫过即视为近期扫过，MIN 忽略 NULL）；{@code NULLS FIRST} 让从未全扫的会话
      * 排最前；无任何游标行的会话按 wx_conversation.created_at 兜底排序。数据源由 S7 起客户端游标
      * 镜像上报（v1.1），此前该列恒 NULL → 退化为按 created_at 顺序轮转，方案有明确兜底。

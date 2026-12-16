@@ -41,7 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * v6 订阅域四实体（wx_consumer / wx_subscription / wx_subscription_delivery / wx_sub_delivery_cursor）
  * 与 Mapper 的静态契约单测：表名、property→column snake_case、雪花 IdType、JSONB=String 透传 +
  * JsonbTypeHandler 只标在 filter、注解 SQL 关键片段（SKIP LOCKED / 两形互斥 / lease 凭据条件 /
- * ON CONFLICT 幂等 / 游标 GREATEST）——对齐 schema.sql v6 增量块与 SUBSCRIPTION_DESIGN §2/§4/§5.3/§6。
+ * ON CONFLICT 幂等 / 游标 GREATEST）——对齐 schema.sql v6 增量块与 /§4/§5.3/§6。
  */
 class SubscriptionEntitiesMappingTest {
 
@@ -169,7 +169,7 @@ class SubscriptionEntitiesMappingTest {
         assertThat(fields.get("deliveredAt").getPropertyType())
                 .as("deliveredAt 终态时点 → OffsetDateTime").isEqualTo(OffsetDateTime.class);
         assertThat(fields)
-                .as("投递队列行不设 is_deleted/终态行不删（SUBSCRIPTION_DESIGN §2.3 清理任务兜底）")
+                .as("投递队列行不设 is_deleted/终态行不删（清理任务兜底）")
                 .doesNotContainKeys("isDeleted");
     }
 
@@ -187,7 +187,7 @@ class SubscriptionEntitiesMappingTest {
         assertThat(fields.get("lastMessageId").getPropertyType())
                 .as("lastMessageId wx_message.id 高水位 → Long").isEqualTo(Long.class);
         assertThat(fields)
-                .as("纯调度水位：无软删、DDL 无 created_at（SUBSCRIPTION_DESIGN §2.4）")
+                .as("纯调度水位：无软删、DDL 无 created_at")
                 .doesNotContainKeys("isDeleted", "createdAt");
     }
 
@@ -250,7 +250,7 @@ class SubscriptionEntitiesMappingTest {
         return "";
     }
 
-    /** 方法 → 必含 SQL 片段（SUBSCRIPTION_DESIGN §2.3/§3.2/§4/§5.3/§6 的契约点）。 */
+    /** 方法 → 必含 SQL 片段（§3.2/§4/§5.3/§6 的契约点）。 */
     private static final Map<String, List<String>> REQUIRED_SQL = Map.ofEntries(
             Map.entry("claimDueWebhook", List.of(
                     "FOR UPDATE OF d SKIP LOCKED", "s.delivery_mode = 'WEBHOOK'",

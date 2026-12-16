@@ -11,7 +11,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
- * WebhookUrlValidator 单测（SUBSCRIPTION_DESIGN §5.4 SSRF 五条中的可离线三条：协议 / 端口 / IP 字面量）。
+ * WebhookUrlValidator 单测（SSRF 五条中的可离线三条：协议 / 端口 / IP 字面量）。
  *
  * <p>落盘 API（对齐后）：{@code validate(String)} 静态 void、违规抛 {@link ApiException}
  * （业务码 10607 WEBHOOK_URL_INVALID，数值断言）；分层入口 {@code checkSyntaxAndLiterals(String)}

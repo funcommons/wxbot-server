@@ -9,7 +9,7 @@ import java.net.URL;
 import java.net.UnknownHostException;
 
 /**
- * webhook_url SSRF 校验器（SUBSCRIPTION_DESIGN §5.4 逐条，T10-5）。
+ * webhook_url SSRF 校验器（逐条，T10-5）。
  *
  * <p>检查矩阵（违规 → {@link WxErrorCode#WEBHOOK_URL_INVALID}）：
  * <ol>

@@ -5,7 +5,7 @@ import fun.commons.framework4j.web.ApiException;
 
 /**
  * 任务 id 统一解析：{@code task_id} / {@code task_schedule_id} 非数字 → 10102（PARAM_FORMAT_ERROR）
- * （TASK_DISPATCH §6 口径：10102 参数非法归业务信封）。消息化接口的任务处理器（msg.handler）用它
+ * （口径：10102 参数非法归业务信封）。消息化接口的任务处理器（msg.handler）用它
  * 解析 {@code data} 里落进来的 id：缺失 → 10101 由 {@code MessageData.requiredText} 先拦。
  */
 public final class TaskIdParser {

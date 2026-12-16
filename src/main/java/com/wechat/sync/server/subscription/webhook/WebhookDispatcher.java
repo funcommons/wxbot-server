@@ -24,7 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 /**
- * WEBHOOK 推送派发器（SUBSCRIPTION_DESIGN §5，T10-5）：worker 池 + HMAC 签名 + SSRF 前置校验。
+ * WEBHOOK 推送派发器（T10-5）：worker 池 + HMAC 签名 + SSRF 前置校验。
  *
  * <p>一轮（{@link #dispatchOnce}）：{@code dispatchDue(batch, perSubInflight)} 认领（§5.3 SQL——
  * delivery_mode='WEBHOOK' 互斥 + 同订阅在飞上限）→ 调度线程<b>只入池</b>（P2#3：校验/组包/汇报
@@ -32,7 +32,7 @@ import java.util.concurrent.RejectedExecutionException;
  * （违规 → 失败汇报走退避，不打 complete）→ 构造 §5.1 请求（头三件 + body=<b>最终 payloadJson
  * 原文</b>，禁止重序列化）→ 发送。成功判定 = HTTP 2xx（响应体不解析，§5.2）。
  *
- * <p><b>签名密钥口径</b>（§5.1 v1.1 裁决）：{@code HMAC-SHA256(key=sha256hex(secret),
+ * <p><b>签名密钥口径</b>：{@code HMAC-SHA256(key=sha256hex(secret),
  * data="<ts>.<payloadJson 原始字节>")}——服务端只有库存 hash、明文永不落库，故直接以
  * {@code sha256hex(secret)} 作 HMAC key（secret 本为服务端生成高熵串，安全性不降）。
  * 头 {@code X-WxSync-Signature: sha256=<hex>}，{@code X-WxSync-Timestamp}=Unix 秒，
@@ -187,7 +187,7 @@ public class WebhookDispatcher {
     }
 
     /**
-     * HMAC-SHA256 纯函数（§5.1 v1.1 裁决口径）：{@code HMAC(key=sha256hex(secret) 的 ASCII 字节,
+     * HMAC-SHA256 纯函数（裁决口径）：{@code HMAC(key=sha256hex(secret) 的 ASCII 字节,
      * data=<ts>.<body>)}，返回 {@code "sha256=<hex>"} 完整头值。已知向量可测。
      */
     public static String sign(long timestamp, byte[] body, String secretHashHex) {

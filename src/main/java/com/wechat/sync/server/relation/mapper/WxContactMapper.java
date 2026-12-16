@@ -11,7 +11,7 @@ import org.apache.ibatis.annotations.Update;
 public interface WxContactMapper extends BaseMapper<WxContactEntity> {
 
     /**
-     * 标签映射：把 wx_label_dict.id 追加进 {@code tag_ids}（int4[]，去重幂等，SYNCH_PLAN §6.5 / DB_DESIGN §7）。
+     * 标签映射：把 wx_label_dict.id 追加进 {@code tag_ids}（int4[]，去重幂等）。
      *
      * <p>{@code unnest(tag_ids || ARRAY[?]::int4[])} + {@code array_agg(DISTINCT x)}：已含该 id 时结果不变
      * （重放无害）；数组顺序不保证（集合语义，筛选走 GIN 不依赖顺序）。只命中 {@code is_deleted=0} 行。

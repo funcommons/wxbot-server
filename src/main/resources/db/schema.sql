@@ -3,9 +3,8 @@
 -- =====================================================================
 -- 怎么用：全新建库只跑本文件（幂等，可重复执行），再跑同目录的 framework4j-infra.sql 建框架表；
 --         已有库只补增量：upgrade/ 下的版本脚本（v7、v8），与本文件末尾的同名块是同一段 DDL。
--- 配套文档与验证脚本（DB_DESIGN / SYNCH_PLAN / API_DESIGN / TASK_DISPATCH / SUBSCRIPTION_DESIGN / DESIGN_reader、
--- verify_*.sql）是设计阶段的产物，不随本仓库发布——下文注释里提到它们时，以本文件的表 / 列注释和
--- docs/MESSAGE_API_DESIGN.md 为准。
+-- 设计阶段的外部文档与 verify_*.sql 验证脚本不随本仓库发布；本文件的表 / 列注释与
+-- docs/MESSAGE_API_DESIGN.md 就是权威文档。
 --
 -- 规范符合性（mc-database-spec 全局铁律）：
 --   · 每表必有 id 主键：实体/事务表 bigint（生产写入用雪花 framework4j-id，
@@ -13,15 +12,15 @@
 --     标签字典表 SERIAL(int4)（intarray 要求）
 --   · 所有表必备 created_at（TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP）；
 --     实体表另有 updated_at + is_deleted
---   · 禁外键：一致性由应用层保证（ingest 事务 + 管理端删除流程，见 DB_DESIGN §8）
---   · 状态/类型字段 varchar + 大写英文值（API 层收小写、服务端归一化，见 API_DESIGN §2.3）
+--   · 禁外键：一致性由应用层保证（ingest 事务 + 管理端删除流程）
+--   · 状态/类型字段 varchar + 大写英文值（API 层收小写、服务端归一化）
 --   · JSONB 列（attributes）NOT NULL DEFAULT '{}' + GIN 索引
 --   · 标签系统 int[] + intarray（wx_label_dict SERIAL + wx_contact.tag_ids INT[]）
 --   · varchar 必须指定长度；禁 ENUM；无金额字段
 --
 -- v4 为全量重设计：v3 及更早版本的库直接重建（设计阶段，无生产数据）。
--- v5 增量（任务分发，TASK_DISPATCH §2 v1.1）：文末独立事务块追加，幂等可重复执行；v4 表零改动。
--- v6 增量（订阅与投递，SUBSCRIPTION_DESIGN §2 v1.1）：文末独立事务块追加，幂等可重复执行；v4/v5 表零改动。
+-- v5 增量（任务分发）：文末独立事务块追加，幂等可重复执行；v4 表零改动。
+-- v6 增量（订阅与投递）：文末独立事务块追加，幂等可重复执行；v4/v5 表零改动。
 -- v7（事件流）、v8（删列）同理，见文末。上线后的结构变更走 upgrade/ 下的版本脚本，不改上面的历史块。
 -- 本文件幂等：可重复执行。
 
@@ -160,7 +159,7 @@ CREATE INDEX IF NOT EXISTS idx_wx_conversation_account ON wx_conversation (accou
 
 -- ============================================================ 消息
 -- 消息（事务表）：跨账号全局事实，不带 account 维度
--- 设计要点（违反任何一条，去重就会炸，详见 SYNCH_PLAN §1）：
+-- 设计要点（违反任何一条，去重就会炸，详）：
 --   · dedup_key 是唯一权威键；server_id 上不建唯一索引（CHECK 锁格式）
 --   · 源侧定位四元组在 wx_message_source_rel，不在本表
 CREATE TABLE IF NOT EXISTS wx_message (
@@ -234,7 +233,7 @@ CREATE TABLE IF NOT EXISTS wx_blob (
     size         BIGINT       NOT NULL,
     ext          VARCHAR(16),                 -- 探测值（wxgf/jpg/png/silk/mp4…），不轻信源侧
     storage_path VARCHAR(512) NOT NULL,       -- 相对路径 <aa>/<bb>/<sha256>，根目录在部署配置
-    is_deleted   SMALLINT     NOT NULL DEFAULT 0,   -- GC 判据见 DB_DESIGN §9（引用计数查询）
+    is_deleted   SMALLINT     NOT NULL DEFAULT 0,   -- GC 判据（引用计数查询）
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at   TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -363,14 +362,14 @@ JOIN wx_message_source_rel s ON s.message_id = m.id;
 COMMIT;
 
 -- =====================================================================
--- v5 增量：任务分发（TASK_DISPATCH §2 v1.1，独立事务块，幂等可重复执行）
+-- v5 增量：任务分发（独立事务块，幂等可重复执行）
 -- 四张新表 + 种子计划；不触碰上方 v4 任何表。
 -- =====================================================================
 
 BEGIN;
 
 -- ============================================================ 注册码
--- 注册码（配置/凭证表）：一次性自助注册凭据，库只存 sha256 不存明文（TASK_DISPATCH §2.1）
+-- 注册码（配置/凭证表）：一次性自助注册凭据，库只存 sha256 不存明文
 CREATE TABLE IF NOT EXISTS wx_reg_code (
     id          BIGSERIAL PRIMARY KEY,
     code_hash   VARCHAR(64)  NOT NULL,      -- sha256(明文码)，明文只在签发响应出现一次
@@ -387,7 +386,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_wx_reg_code_hash
     ON wx_reg_code (code_hash) WHERE (is_deleted = 0);
 
 -- ============================================================ 任务
--- 任务队列（事务表）：服务端把「该干什么」物化进本表，客户端拉模式认领（TASK_DISPATCH §2.2）
+-- 任务队列（事务表）：服务端把「该干什么」物化进本表，客户端拉模式认领
 -- 设计要点：uk_wx_task_active_target 部分唯一防同键任务堆积；终态行保留 lease_id（重放判定凭据）；
 --           认领/回收/汇报全部带状态条件更新，无分布式锁（ingest 幂等兜底重派）
 CREATE TABLE IF NOT EXISTS wx_task (
@@ -414,13 +413,13 @@ CREATE TABLE IF NOT EXISTS wx_task (
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at    TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
--- 认领查询精确覆盖：PENDING 部分索引 + 排序列内嵌（TASK_DISPATCH §4.1）
+-- 认领查询精确覆盖：PENDING 部分索引 + 排序列内嵌
 CREATE INDEX IF NOT EXISTS idx_wx_task_claim
     ON wx_task (account, priority DESC, created_at) WHERE (status = 'PENDING');
 -- 防堆积关键：同一 (账号, 任务类型, 目标) 同时最多一个活动任务（调度重复物化被 DB 拒绝）
 CREATE UNIQUE INDEX IF NOT EXISTS uk_wx_task_active_target
     ON wx_task (account, task_type, target) WHERE (status IN ('PENDING','DISPATCHED','RUNNING'));
--- 回收巡检：扫过期租约（TASK_DISPATCH §4.3）
+-- 回收巡检：扫过期租约
 CREATE INDEX IF NOT EXISTS idx_wx_task_lease_sweep
     ON wx_task (lease_until) WHERE (status IN ('DISPATCHED','RUNNING'));
 CREATE INDEX IF NOT EXISTS idx_wx_task_account_time ON wx_task (account, created_at DESC);
@@ -432,7 +431,7 @@ CREATE INDEX IF NOT EXISTS idx_wx_task_finished
 CREATE INDEX IF NOT EXISTS idx_wx_task_payload ON wx_task USING GIN (payload);
 CREATE INDEX IF NOT EXISTS idx_wx_task_result  ON wx_task USING GIN (result);
 
--- 派发执行历史（日志表）：一次派发一行，永不更新（TASK_DISPATCH §2.3）
+-- 派发执行历史（日志表）：一次派发一行，永不更新
 -- outcome：SUCCEEDED | FAILED | LOST（租约过期未回报，回收巡检落）
 CREATE TABLE IF NOT EXISTS wx_task_run (
     id          BIGSERIAL PRIMARY KEY,
@@ -451,7 +450,7 @@ CREATE INDEX IF NOT EXISTS idx_wx_task_run_task ON wx_task_run (task_id, attempt
 CREATE INDEX IF NOT EXISTS idx_wx_task_run_acct_time ON wx_task_run (account, started_at DESC);
 
 -- ============================================================ 计划
--- 周期计划（配置表）：物化源；调度器扫 next_materialize_at（TASK_DISPATCH §2.4）
+-- 周期计划（配置表）：物化源；调度器扫 next_materialize_at
 -- account NULL = 对全部注册账号生效（物化时展开）；target '*' = 账号内按策略展开
 CREATE TABLE IF NOT EXISTS wx_task_schedule (
     id                  BIGSERIAL PRIMARY KEY,
@@ -475,7 +474,7 @@ CREATE INDEX IF NOT EXISTS idx_wx_task_schedule_next
 CREATE INDEX IF NOT EXISTS idx_wx_task_schedule_payload
     ON wx_task_schedule USING GIN (payload);
 
--- 默认种子计划（v1.1：id 固定 1/2/3 + ON CONFLICT (id) DO NOTHING，schema 幂等重跑不翻倍）
+-- 默认种子计划（id 固定 1/2/3 + ON CONFLICT (id) DO NOTHING，schema 幂等重跑不翻倍）
 INSERT INTO wx_task_schedule
     (id, account, task_type, target, interval_seconds, daily_at, priority, payload,
      activity_window_days, enabled, next_materialize_at)
@@ -491,7 +490,7 @@ SELECT setval('wx_task_schedule_id_seq', (SELECT max(id) FROM wx_task_schedule))
 COMMIT;
 
 -- ================================================================
--- v6 增量：订阅与投递（SUBSCRIPTION_DESIGN §2 v1.1，独立事务块，幂等可重复执行；v4/v5 表零改动）
+-- v6 增量：订阅与投递（独立事务块，幂等可重复执行；v4/v5 表零改动）
 -- 四表三层：wx_consumer（消费者凭据，哈希入库）→ wx_subscription（条件订阅）→
 --           wx_subscription_delivery（投递队列，核心表）+ wx_sub_delivery_cursor（补扫水位）
 -- 队列原语复用 wx_task 全套（SKIP LOCKED 认领 / lease 汇报凭据 / 终态保留凭据 / 回收重派 / 死信）

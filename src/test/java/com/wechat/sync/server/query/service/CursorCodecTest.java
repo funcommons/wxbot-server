@@ -15,7 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * CursorCodec 单测（API_DESIGN §2.4）：编码→解码 round-trip、Base64Url 无填充/无 +/ 安全字符集、
+ * CursorCodec 单测：编码→解码 round-trip、Base64Url 无填充/无 +/ 安全字符集、
  * 全量非法形态（缺冒号 / 非数字 / 越界 / 非 Base64）一律 10102 且 field=cursor 带原值。
  */
 class CursorCodecTest {

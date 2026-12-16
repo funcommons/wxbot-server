@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Offset 分页响应体（API_DESIGN §2.4：list / total / page / page_size / has_more）。
+ * Offset 分页响应体（list / total / page / page_size / has_more）。
  *
  * <p>仅供管理类小数据量接口（accounts / ingest-batches 等）；消息流走 Cursor 分页，禁用本结构。
  *

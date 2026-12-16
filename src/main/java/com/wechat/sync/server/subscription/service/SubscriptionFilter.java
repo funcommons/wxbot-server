@@ -17,7 +17,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
- * 订阅 filter 的单一事实源（SUBSCRIPTION_DESIGN §2.2）：校验 / 规范化 / filter_hash / 匹配谓词
+ * 订阅 filter 的单一事实源：校验 / 规范化 / filter_hash / 匹配谓词
  * 全在这一份实现——{@link SubscriptionService}（create / update 落库侧）、{@link SubscriptionMatcher}
  * （内存匹配侧）、{@link SubscriptionBackstopService}（补扫侧）与 {@link SubscriptionPreviewService}
  * （命中预览）都只调它，杜绝「写入口径」与「匹配口径」两处漂移。

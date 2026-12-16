@@ -33,12 +33,12 @@ import java.util.Map;
  * 上报类消息：{@code message.report} / {@code relation.report} / {@code heartbeat.report} /
  * {@code blob.put} / {@code blob.get}（MESSAGE_API_DESIGN §5.2 #3–#6、§5.3 #48）。
  *
- * <p>三个上报的编排次序（API_DESIGN §4 的绑定硬规则，{@link AccountBinding}）：
+ * <p>三个上报的编排次序（的绑定硬规则，{@link AccountBinding}）：
  * 先 {@code service.requireAccount}（缺 account 是参数缺失 → 10101），再
  * {@link AccountBinding#requireRegistered}（载荷 account 与令牌不一致 → 10300、未注册 → 10601），
  * 最后才落库；缺 account 的 10101 必须先于绑定校验，次序不能反。
  *
- * <p>消息批上报保留它自己的信封语义（API_DESIGN §4.2 结果码）：results 全量且无失败 → 0；
+ * <p>消息批上报保留它自己的信封语义（结果码）：results 全量且无失败 → 0；
  * 部分失败 → {@link ApiResponse#partialSuccess}（code=10700，data.results 只含成功条目 + error[] 列
  * 失败字段，框架原生支持 data 与 error 并存）；整批无一条合法 → 10100（data=null）。
  * wxbot-helper 把 10700 当成功，所以「部分失败」只有服务端自己看得见——运维看
@@ -66,7 +66,7 @@ public class ReportMessageHandlers implements MessageHandlerRegistry.Registrar {
             accountBinding.requireRegistered(messageIngestService.requireAccount(request.account()));
             MessagesIngestService.IngestOutcome outcome = messageIngestService.ingest(request);
             if (outcome.data().results().isEmpty()) {
-                // 10100 也带 error[]：逐条失败 field 已在校验/落库阶段收集（API_DESIGN §2.1）
+                // 10100 也带 error[]：逐条失败 field 已在校验/落库阶段收集
                 throw new ApiException(ApiCode.PARAM_ERROR, "整批无一条合法消息（全部条目校验/落库失败）",
                         outcome.errors());
             }

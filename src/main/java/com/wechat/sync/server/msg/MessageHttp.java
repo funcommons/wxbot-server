@@ -7,7 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
  *
  * <p>次序与框架 {@code RateLimitKeyResolver.resolveIp} / 本服务 {@code RateLimitQuotaConfig} 一致：
  * {@code X-Forwarded-For} 首段 → {@code X-Real-IP} → {@code remoteAddr}。只在可信代理之后部署时
- * 才认转发头（内网部署前提，同 API_DESIGN §3）。
+ * 才认转发头（内网部署前提，同 ）。
  */
 public final class MessageHttp {
 

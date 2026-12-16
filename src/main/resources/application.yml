@@ -12,7 +12,7 @@ wx-sync:
   # refresh token 不参与在线判断；任务流拉取也是有效联系（空拉取同样刷新）。
   account-online-seconds: ${WXUW_ACCOUNT_ONLINE_SECONDS:90}
   # T5 追加：blob 内容寻址文件库根目录（相对运行目录；两级分桶 <aa>/<bb>/<sha256>，
-  # 字节不进 PG，SYNCH_PLAN §9.4；env WXUW_BLOB_ROOT 优先）
+  # 字节不进 PG；env WXUW_BLOB_ROOT 优先）
   blob-root: ${WXUW_BLOB_ROOT:./data/blobs}
   # T5 追加：单文件字节上限（API_DESIGN §4.4 默认 512MB，超限 10505）
   blob-max-bytes: 536870912
@@ -20,10 +20,10 @@ wx-sync:
   task-lease-seconds: 600            # 租约时长；长任务靠客户端按 lease/3 主动 renew（§7）
   task-materialize-batch-cap: 20     # 单计划单轮物化产出上限（任务风暴兜底，§10）
   task-full-scan-batch: 5            # FULL_SCAN '*' 轮转：每账号每轮取「最久未全扫」会话数（§4.3）
-  # T10 追加：订阅投递参数（SUBSCRIPTION_DESIGN §5.3/§8）
+  # T10 追加：订阅投递参数
   sub-webhook-workers: 8             # webhook worker 池大小（§8：p50 200ms → 40 QPS，4 倍余量）
   sub-dispatch-batch: 8              # 每轮 dispatch 认领上限（= 空闲 worker 数，拨轮 200ms）
-  sub-per-sub-inflight: 4            # 同订阅在飞上限（PARALLEL 也生效——挂死消费者最多占 4 席，§5.3 v1.1）
+  sub-per-sub-inflight: 4            # 同订阅在飞上限（PARALLEL 也生效——挂死消费者最多占 4 席）
   sub-delivered-retention-days: 30   # DELIVERED 行保留天数（§8 清理口径）
   sub-cleanup-batch: 5000            # 每轮清理删除上限（部分索引批删，§8）
   # 消息化接口（MESSAGE_API_DESIGN：推送 / 拉取 / WebSocket）

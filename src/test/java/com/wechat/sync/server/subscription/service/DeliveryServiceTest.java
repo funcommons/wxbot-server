@@ -57,7 +57,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * DeliveryService 单测（mock mapper，只测编排契约；SQL 语义归 T10-8 真库 IT）。
- * 矩阵（SUBSCRIPTION_DESIGN §4/§5.2/§5.3/§6/§9）：
+ * 矩阵（§5.2/§5.3/§6/§9）：
  * <p>① 退避数学（纯函数 base×2^(n-1) 封顶 3600）；② WEBHOOK 终态重放判定（requireDelivery 先行——
  * 行缺失 10605；条件 UPDATE 0 行 → 复查询定性：同 lease 幂等 / 异 lease 10606，口径同
  * TaskService.replayOrLeaseLost）；③ 失败分支（attempts&lt;max → requeueForRetry 按退避、退避基数回
@@ -693,7 +693,7 @@ class DeliveryServiceTest {
 
     @Test
     void redeliverDeliveredRowRequeuesWithoutAttemptsReset() {
-        // DELIVERED 误投救济（§4 v1.1）：DELIVERED→PENDING 立即到期，attempts **续算不归零**
+        // DELIVERED 误投救济：DELIVERED→PENDING 立即到期，attempts **续算不归零**
         // （redeliver SQL 的 SET 不含 attempts——SQL 锚在 SubscriptionEntitiesMappingTest）
         given(deliveryMapper.selectById(1001L))
                 .willReturn(row(1001L, 11L, "DELIVERED", 5, 8, LEASE_A));

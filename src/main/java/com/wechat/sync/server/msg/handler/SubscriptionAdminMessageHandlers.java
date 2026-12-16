@@ -23,7 +23,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * admin 的消费者 / 订阅 / 投递管理（MESSAGE_API_DESIGN §5.3 #27–#37、#50，SUBSCRIPTION_DESIGN §2 / §4 / §7）：
+ * admin 的消费者 / 订阅 / 投递管理（MESSAGE_API_DESIGN §5.3 #27–#37、#50， / §4 / §7）：
  * 消费者与订阅 CRUD、订阅条件命中预览（{@code subscription.preview}，v1.2.0）、投递列表（死信视图）、
  * DLQ 救济（requeue_dead / redeliver）。
  *

@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_merge_log 行：fb 兜底键合并的审计（SYNCH_PLAN §6.4 fb→srv 补键合并）。
+ * wx_merge_log 行：fb 兜底键合并的审计（fb→srv 补键合并）。
  * {@code merged_ids BIGINT[]} 本接口不写（被合并行 id 放 {@code detail} 文本），保持实体零 TypeHandler。
  */
 @Data

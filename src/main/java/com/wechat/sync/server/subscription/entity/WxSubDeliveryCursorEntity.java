@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_sub_delivery_cursor 行：漏匹配补扫的水位（SUBSCRIPTION_DESIGN §2.4，v1.1 补 DDL）。
+ * wx_sub_delivery_cursor 行：漏匹配补扫的水位（v1.1 补 DDL）。
  *
  * <p>单行行式调度状态（{@code scope} 现阶段固定 {@code 'global'}）：记录补扫已覆盖到的
  * {@code wx_message.id} 高水位。纯调度水位——无 GIN、无软删；行级 upsert

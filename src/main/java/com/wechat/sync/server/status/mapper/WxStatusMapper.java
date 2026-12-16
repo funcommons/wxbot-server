@@ -23,7 +23,7 @@ public interface WxStatusMapper {
     long countSuspectDuplicate();
 
     /**
-     * 订阅投递观测（SUBSCRIPTION_DESIGN §7 可观测行，T10-6）：三活动/终态计数 + 最近成功投递时间。
+     * 订阅投递观测（可观测行，T10-6）：三活动/终态计数 + 最近成功投递时间。
      * 单条聚合（FILTER 子句）避免四次扫表；DELIVERED 不计数（只看在途与死信），DELIVERED 行
      * 本身由 30 天清理任务批量移除——「最近投递时间」是唯一保留的 DELIVERED 观测口径。
      */

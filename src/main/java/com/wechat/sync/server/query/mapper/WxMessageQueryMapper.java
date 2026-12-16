@@ -12,9 +12,9 @@ import java.util.List;
 
 /**
  * 查询侧专用 Mapper（只读，T6 新增；不复用 T4 的 ingest Mapper——那边的实体带 content_raw
- * 等大字段，{@code BaseMapper} 会按实体列清单全取，违反 DB_DESIGN §12.2 大字段纪律）。
+ * 等大字段，{@code BaseMapper} 会按实体列清单全取，违反 大字段纪律）。
  *
- * <p>纪律（DB_DESIGN §12）：① 全部显式列清单，<strong>绝不 SELECT *</strong>；消息列表/检索
+ * <p>纪律：① 全部显式列清单，<strong>绝不 SELECT *</strong>；消息列表/检索
  * <strong>不取 content_raw</strong>（详情单查才取）；② LIMIT 由服务层钳到 ≤200（规范上限 1000）；
  * ③ keyset 谓词 {@code (create_time, id) < (?, ?)} 走 idx_wx_message_chat_time 前缀。
  */
@@ -48,16 +48,16 @@ public interface WxMessageQueryMapper {
     }
 
     /**
-     * 消息流 / 检索共用 keyset 分页（API_DESIGN §5.3 / §5.5）：倒序 {@code (create_time, id)}，
+     * 消息流 / 检索共用 keyset 分页（§5.5）：倒序 {@code (create_time, id)}，
      * 全部过滤条件可选（null = 不过滤）。{@code bodyPattern} 由服务层转义后拼好
      * {@code %q%}——<b>规范禁左模糊，检索接口经评审豁免：内容检索业务必需</b>（用户记不起原文前缀），
-     * v1 用现有 btree 索引 + ILIKE，不建 trgm/tsvector（DB_DESIGN §14 同口径，接口不变可后升级）。
+     * v1 用现有 btree 索引 + ILIKE，不建 trgm/tsvector（同口径，接口不变可后升级）。
      * {@code account} 过滤走 EXISTS 子查询（一条消息 × N 来源，命中任一来源账号即算）。
      *
      * <p>cursor 位点拆成 cursorTime/cursorId 两个标量参数传（不传 record：MyBatis 参数属性访问
      * 只认 JavaBean 的 getX/isX，record 访问器不保证可用）。
      *
-     * @param limit 已钳制（≤200），DB_DESIGN §12.1 的 LIMIT ≤ 1000 由此保证
+     * @param limit 已钳制（≤200），SQL 侧 LIMIT ≤ 1000 由此保证
      */
     @Select("""
             <script>
@@ -95,7 +95,7 @@ public interface WxMessageQueryMapper {
                                   @Param("limit") int limit);
 
     /**
-     * 单条详情（API_DESIGN §5.4）：唯一取 content_raw / dedup_key 全文的入口（大字段按需取）。
+     * 单条详情：唯一取 content_raw / dedup_key 全文的入口（大字段按需取）。
      */
     @Select("""
             SELECT m.id, m.chat_username, m.is_group, m.server_id, m.server_id_raw,
@@ -345,7 +345,7 @@ public interface WxMessageQueryMapper {
             """)
     long countByChatAndAccount(@Param("chatUsername") String chatUsername, @Param("account") String account);
 
-    /** 去重视图行（API_DESIGN §5.10）：accounts 数组经 to_json 转字符串，服务层再解析成列表。 */
+    /** 去重视图行：accounts 数组经 to_json 转字符串，服务层再解析成列表。 */
     @Data
     class DedupRow {
         private Long id;
@@ -361,7 +361,7 @@ public interface WxMessageQueryMapper {
     }
 
     /**
-     * v_wx_message_dedup 分页（视图已聚合好 source_accounts，DB_DESIGN §12.6 不在业务里重算）；
+     * v_wx_message_dedup 分页（视图已聚合好 source_accounts，业务里不重算）；
      * 传 IPage 由 PaginationInnerInterceptor 自动加 LIMIT/OFFSET 并跑 count。
      * 不取视图的 body 列（大字段，统计页用不到）。
      */
@@ -413,7 +413,7 @@ public interface WxMessageQueryMapper {
         private Long inserted;
     }
 
-    /** 群成员并集视图行（API_DESIGN §5.7 union=true）：跨账号聚合，只有 seen_in_accounts。 */
+    /** 群成员并集视图行（union=true）：跨账号聚合，只有 seen_in_accounts。 */
     @Data
     class UnionMemberRow {
         private String groupUsername;

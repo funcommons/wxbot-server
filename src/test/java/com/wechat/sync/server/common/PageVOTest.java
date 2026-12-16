@@ -6,7 +6,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Offset 分页体（API_DESIGN §2.4）：边界钳制 / has_more 口径 / 元素映射。 */
+/** Offset 分页体：边界钳制 / has_more 口径 / 元素映射。 */
 class PageVOTest {
 
     @Test

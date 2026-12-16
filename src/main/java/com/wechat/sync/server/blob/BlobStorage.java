@@ -25,7 +25,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * blob 内容寻址文件库（SYNCH_PLAN §9.4 / API_DESIGN §4.4）。
+ * blob 内容寻址文件库。
  *
  * <p><b>字节不进 PG</b>：附件是几 MB～几百 MB 的字节块，进 {@code bytea}/large object 会让
  * {@code pg_dump}/WAL/vacuum 跟着膨胀；文件系统 + 内容寻址（Git/MediaWiki 成熟做法），
@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
  *
  * <p><b>生命周期</b>：append-only，本类不提供删除。GC（若未来要做）唯一安全判据是
  * 「没有任何 {@code wx_message_attachment.blob_sha256} 指向它」——引用计数不落列，靠查询；
- * 账号删了 blob 仍在（DB_DESIGN §9）。
+ * 账号删了 blob 仍在。
  *
  * <p>显式构造器注入 {@code @Value}（不用 Lombok，避开 {@code @Value} 落不到 Lombok 构造参数的坑，
  * 与 {@code config/AdminBootstrap} 同款姿势）。
@@ -57,7 +57,7 @@ public class BlobStorage {
     /** 流式拷贝缓冲（大文件拷贝 8KB 太碎，64KB 足够） */
     private static final int COPY_BUFFER = 64 * 1024;
 
-    /** sha256 是 64 位十六进制（小写归一化后校验，API_DESIGN §7 field=sha256 时 code=10102） */
+    /** sha256 是 64 位十六进制（小写归一化后校验；field=sha256 时回 10102） */
     private static final Pattern SHA256_PATTERN = Pattern.compile("^[0-9a-f]{64}$");
 
     private final Path root;
@@ -106,7 +106,7 @@ public class BlobStorage {
         return root.resolve(sha256.substring(0, 2)).resolve(sha256.substring(2, 4)).resolve(sha256);
     }
 
-    /** 盘上是否已有正式名文件（SYNCH_PLAN §9.4 第 2 步：查表 / 盘上两者任一命中即短路）。 */
+    /** 盘上是否已有正式名文件（第 2 步：查表 / 盘上两者任一命中即短路）。 */
     public boolean exists(String sha256) {
         return Files.isRegularFile(resolve(sha256));
     }
@@ -136,7 +136,7 @@ public class BlobStorage {
     }
 
     /**
-     * 流式落盘 + 写后校验 + 原子转正（SYNCH_PLAN §9.4 第 3 步）。
+     * 流式落盘 + 写后校验 + 原子转正（第 3 步）。
      *
      * <p>入口已由调用方查重（wx_blob 表 + {@link #exists}），本方法只兜盘上并发；
      * 入参流<b>由调用方关闭</b>（{@code @RestController} 用 try-with-resources 持有 request body）。
@@ -155,7 +155,7 @@ public class BlobStorage {
         checkLimit(sha, declaredSize);
 
         Files.createDirectories(target.getParent());
-        // 临时名带 pid + nanoTime：同进程并发/多进程同写都不互踩（SYNCH_PLAN §9.4 的 <sha256>.tmp-<pid> 加固）
+        // 临时名带 pid + nanoTime：同进程并发/多进程同写都不互踩（临时名 <sha256>.tmp-<pid> 加固）
         Path temp = target.resolveSibling(sha + ".tmp-" + ProcessHandle.current().pid() + "-" + System.nanoTime());
         boolean done = false;
         try {
@@ -230,7 +230,7 @@ public class BlobStorage {
         }
     }
 
-    /** store 结果：status ∈ exists | stored（API_DESIGN §4.4 响应 data 的三个字段）。 */
+    /** store 结果：status ∈ exists | stored（响应 data 的三个字段）。 */
     public record Stored(String sha256, String status, long size) {
     }
 

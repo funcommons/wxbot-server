@@ -30,24 +30,24 @@ import java.io.InputStream;
 import java.time.OffsetDateTime;
 
 /**
- * blob 上传 / 下载接口（API_DESIGN §4.4 / §5.9 / SYNCH_PLAN §9.4）。
+ * blob 上传 / 下载接口（§5.9）。
  *
  * <p><b>PUT 是 client 角色字节入口</b>：body 是解密后明文的原始字节，经
  * {@code HttpServletRequest#getInputStream()} 流式读（{@code consumes=octet-stream} 把
- * JSON 请求体挡在路由层 → 415 原始 HTTP 无信封，这是 API_DESIGN §1「路由层拦截」的明示口径，
+ * JSON 请求体挡在路由层 → 415 原始 HTTP 无信封，这是 「路由层拦截」的明示口径，
  * 同时保证 Spring 的 HttpMessageConverter / Jackson 完全不碰 body）。
  * 处理序：查 wx_blob 表 + 盘上文件 → 命中即幂等返回 exists（跨客户端去重发生在这里）；
  * 未命中 → 落盘 + 写后校验 + 原子转正 → INSERT（先查后插 + 撞 uk 兜底）。10602/10505
  * 经 {@link ApiException} 走 HTTP 200 信封。
  *
  * <p><b>不校验账号绑定</b>（与上报类消息不同）：契约的绑定硬规则是「载荷 account 与
- * claims.account 一致」（API_DESIGN §3），blob 上传载荷没有 account 字段，无法比对；
+ * claims.account 一致」，blob 上传载荷没有 account 字段，无法比对；
  * 内容寻址 + append-only 决定了误传只产生一条无人引用的 wx_blob 行（GC 判据按引用计数），
- * 不会污染任何账号的数据。内网部署前提见 API_DESIGN §3（对外暴露则开 @RequiresSignature）。
+ * 不会污染任何账号的数据。内网部署前提（对外暴露则开 @RequiresSignature）。
  *
- * <p><b>GET 是附件下载唯一出口</b>（API_DESIGN §5.9 / D3，不提供 /attachments/{id}/content）：
+ * <p><b>GET 是附件下载唯一出口</b>（D3，不提供 /attachments/{id}/content）：
  * admin 角色。返回 {@code ResponseEntity<FileSystemResource>} 原始字节流——<b>不带 ApiResponse
- * 信封</b>，这是信封契约的明示例外：路由层二进制响应（API_DESIGN §1 允许），带信封会破坏
+ * 信封</b>，这是信封契约的明示例外：路由层二进制响应（允许），带信封会破坏
  * octet-stream 语义；404 仍走 10400 信封（异常路径经 GlobalExceptionHandler）。
  */
 @Slf4j
@@ -80,7 +80,7 @@ public class BlobController {
         String sha = storage.normalizeSha256(sha256);
         storage.checkLimit(sha, declaredSize);
 
-        // 查重（SYNCH_PLAN §9.4 第 2 步）：表行在且盘上文件在 → 字节早已存在，body 直接丢弃
+        // 查重（第 2 步）：表行在且盘上文件在 → 字节早已存在，body 直接丢弃
         WxBlobEntity row = findBySha256(sha);
         if (row != null && storage.exists(sha)) {
             return new BlobUploadVO(sha, BlobStorage.STATUS_EXISTS, row.getSize());

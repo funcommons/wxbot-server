@@ -30,7 +30,7 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 关系层 ingest：{@code relation.report} 落库（API_DESIGN §4.1 / SYNCH_PLAN §6.4-§6.5）。
+ * 关系层 ingest：{@code relation.report} 落库。
  *
  * <p>单事务六步，全按「先查后插/改」upsert（部分唯一索引 {@code uk(...) WHERE is_deleted=0} 无法直接
  * {@code ON CONFLICT (account, username)}，需带同谓词，逐行量级可接受）。upsert 幂等 = 重复上报覆盖业务
@@ -49,7 +49,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class RelationsIngestService {
 
-    /** wx_contact.source 可收值（API 小写 → 库大写，DB_DESIGN §8） */
+    /** wx_contact.source 可收值（API 小写 → 库大写） */
     private static final Set<String> CONTACT_SOURCES = Set.of("CONTACT", "STRANGER");
 
     /** wx_label_dict.source 可收值 */
@@ -85,7 +85,7 @@ public class RelationsIngestService {
 
     /**
      * 参数校验类抛错的统一出口：把 field / rejectedValue 装进 {@code errorDetail}（{@code List<ApiError>}），
-     * GlobalExceptionHandler 翻成 {@code error[]}（API_DESIGN §2.1：field/code/message/value）。
+     * GlobalExceptionHandler 翻成 {@code error[]}（field/code/message/value）。
      * 框架 1.10.0 只有三参构造器可同时带诊断 message 与 errorDetail（标了 @Deprecated，但无替代签名）。
      */
     private static ApiException paramError(ApiCode apiCode, String errorCode, String field,
@@ -305,9 +305,9 @@ public class RelationsIngestService {
     }
 
     /**
-     * 标签成员映射：能唯一命中联系人的写 {@code wx_contact.tag_ids}（不进 hint 表，DB_DESIGN §7）；
+     * 标签成员映射：能唯一命中联系人的写 {@code wx_contact.tag_ids}（不进 hint 表）；
      * 映射不了（查无此人 / 未给 member_username / 并发软删）→ upsert hint 行，{@code is_ambiguous} =
-     * 客户端判定 || 本端未解析（置位纪律，SYNCH_PLAN §6.5）。
+     * 客户端判定 || 本端未解析（置位纪律）。
      */
     private int applyLabelMembers(String account, List<RelationsReportRequest.LabelMemberItem> items) {
         if (items == null) {

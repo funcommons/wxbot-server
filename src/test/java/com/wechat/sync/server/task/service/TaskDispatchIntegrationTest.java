@@ -58,7 +58,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 胜者、不重复派发）、物化撞 uk_wx_task_active_target 的 ON CONFLICT 防堆积、物化上限与
  * FULL_SCAN 轮转排序（NULLS FIRST + 最久未全扫）、回收巡检的 PENDING/DEAD 分流与 run 日志
  * LOST（finished_at 保持 NULL，schema §2.3 口径）、注册码并发双消费恰一成功、终态行保留
- * lease_id 的重放判定（TASK_DISPATCH §4 v1.1）。
+ * lease_id 的重放判定（v1.1）。
  *
  * <p><b>数据卫生（最高优先级）</b>：
  * <ul>

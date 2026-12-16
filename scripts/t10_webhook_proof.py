@@ -14,7 +14,7 @@
 验收内容（消费方视角的完整契约）：
   1. 三件头齐全：X-WxSync-Signature / X-WxSync-Timestamp / X-WxSync-Delivery；
   2. 签名独立复算：HMAC-SHA256(key=sha256hex(secret), data="<ts>.<原始体>") 与头一致
-     ——验证 §5.1 v1.1 裁决口径「服务端用库存 hash 签、消费方拿明文自行 sha256 作 key」；
+     ——验证裁决口径「服务端用库存 hash 签、消费方拿明文自行 sha256 作 key」；
   3. 逐字节保真：收到的体 == 服务端 payloadJson 原文（禁止重序列化）；
   4. 投递计数：recorder 计数 == 投递行数（stub webhook 计数口径）。
 

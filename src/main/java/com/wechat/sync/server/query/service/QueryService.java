@@ -36,7 +36,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 查询服务（API_DESIGN §5，角色 admin）：chats / messages(keyset) / search / message detail /
+ * 查询服务（角色 admin）：chats / messages(keyset) / search / message detail /
  * contacts / group members / attachment / statistics dedup / ingest-batches。
  *
  * <p>账号清单与账号详情（§5.1/§5.2）是 {@code account.list} / {@code account.get}
@@ -435,7 +435,7 @@ public class QueryService {
 
     // ---------------------------------------------------- §5.11 ingest-batches
 
-    /** 最近上报批次（倒序）。显式列清单并排除 error 文本大字段（DB_DESIGN §12.2）。 */
+    /** 最近上报批次（倒序）。显式列清单并排除 error 文本大字段。 */
     public PageVO<QueryVOs.IngestBatchVO> ingestBatches(String account, long page, long pageSize) {
         PageVO.PageParams params = offsetParams(page, pageSize);
         Page<WxIngestBatchLogEntity> result = batchLogMapper.selectPage(

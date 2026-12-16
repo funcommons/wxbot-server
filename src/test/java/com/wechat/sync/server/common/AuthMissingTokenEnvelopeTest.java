@@ -69,7 +69,7 @@ class AuthMissingTokenEnvelopeTest {
         MvcResult result = mockMvc.perform(entry.request()).andReturn();
 
         assertThat(result.getResponse().getStatus())
-                .as("认证失败必须 HTTP 200（API_DESIGN §1：业务/认证错误不走 4xx/5xx）").isEqualTo(200);
+                .as("认证失败必须 HTTP 200（业务/认证错误不走 4xx/5xx）").isEqualTo(200);
         JsonNode envelope = envelopeOf(result);
         assertThat(envelope.path("code").asInt(-1))
                 .as("缺令牌钉死 10200 UNAUTHORIZED").isEqualTo(10200);
@@ -95,9 +95,9 @@ class AuthMissingTokenEnvelopeTest {
         assertThat(envelope.path("message").asText()).as("失败信封 message 必须非空").isNotBlank();
         JsonNode data = envelope.path("data");
         assertThat(data.isMissingNode() || data.isNull())
-                .as("认证失败信封 data 必须为 null（API_DESIGN §2.1）").isTrue();
+                .as("认证失败信封 data 必须为 null").isTrue();
         assertThat(envelope.path("trace_id").asText())
-                .as("trace_id 必须非空（API_DESIGN §1：链路追踪）").isNotBlank();
+                .as("trace_id 必须非空（链路追踪）").isNotBlank();
         assertThat(envelope.path("timestamp").asLong(-1)).as("timestamp 必须为毫秒数").isPositive();
     }
 

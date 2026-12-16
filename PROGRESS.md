@@ -1,5 +1,11 @@
 # wechat-sync-server 实现进度（无人值守循环的任务账本）
 
+> **出处说明**：本文是 2026-11 建仓期的历史工作日志，原样保留。文中大量引用的 `API_DESIGN.md` /
+> `DB_DESIGN.md` / `SYNCH_PLAN.md` / `TASK_DISPATCH.md` / `SUBSCRIPTION_DESIGN.md` 与各
+> `verify_*.sql` 是设计阶段的外部文档，**不在本仓库也不随其发布**（旧目录已下线）；现行权威文档是
+> `docs/MESSAGE_API_DESIGN.md` 与 `src/main/resources/db/schema.sql`，下文对这些旧文档的引用
+> 一律以现行权威为准。
+
 > 主 agent = 调度与汇报；子 agent = 执行（每子任务只做一件事：业务代码 / 测试代码 / 跑测试 / 其它）。
 > 每步 ≤1000 行；每步流程：写测试 → 写业务 → 跑测试 → 修复 → 4 轮或无 P0~P2 建议为止。
 > 单元测试只测当步代码；代码增量 >10% 或 >1000 行或 >10 任务时由子 agent 跑全量（mvn test）。

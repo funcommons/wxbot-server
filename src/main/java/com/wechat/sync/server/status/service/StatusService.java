@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 运维观测聚合（{@code status.get}，API_DESIGN 未定义、T7 任务口径）：几次只读查询，
+ * 运维观测聚合（{@code status.get}，未定义、T7 任务口径）：几次只读查询，
  * 无写路径、无事务边界（单条 SELECT 各自一致即可）。
  *
  * <p>复用 T2 的 {@link WxAccountMapper} / T4 的 {@link WxIngestBatchLogMapper}，只投影观测列；

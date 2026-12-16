@@ -10,7 +10,7 @@ import org.apache.ibatis.annotations.Update;
  *
  * <p>两条补写路径刻意分开：complete/fail 走 {@link #closeRun}（{@code finished_at=now()}）；
  * 租约回收/管理��取消走 {@link #markRunLost}——只落 outcome，{@code finished_at} 保持 NULL，
- * 与 schema.sql「NULL = 租约丢失被回收」的口径一致（verify_task_dispatch.sql 断言 8 锚定此约定）。
+ * 与 schema.sql「NULL = 租约丢失被回收」的口径一致（断言 8 锚定此约定）。
  *
  * <p>jsonb NOT NULL 口径：{@code wx_task_run.result} 列 NOT NULL（schema.sql §2.3，run 行必有
  * 结果摘要）——服务层保证语义上「无结果」时传 {@code null}，SQL 侧 {@code coalesce} 落

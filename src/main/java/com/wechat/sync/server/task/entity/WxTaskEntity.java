@@ -10,7 +10,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_task 行：任务队列——服务端把「该干什么」物化进本表，客户端拉模式认领（TASK_DISPATCH §2.2）。
+ * wx_task 行：任务队列——服务端把「该干什么」物化进本表，客户端拉模式认领。
  *
  * <p>字段对齐 {@code schema.sql} v5 增量块。防堆积靠部分唯一索引
  * {@code uk_wx_task_active_target}（仅约束活动状态）；终态行保留 {@code leaseId}（重放判定凭据），
@@ -25,7 +25,7 @@ public class WxTaskEntity {
     @TableId(type = IdType.ASSIGN_ID)
     private Long id;
 
-    /** SYNC_MESSAGES | SYNC_RELATIONS | FULL_SCAN | BLOB_UPLOAD | PROBE（TASK_DISPATCH §5） */
+    /** SYNC_MESSAGES | SYNC_RELATIONS | FULL_SCAN | BLOB_UPLOAD | PROBE */
     private String taskType;
 
     /** 任务归属账号（令牌↔账号绑定，越权认领/汇报 10300） */
@@ -37,7 +37,7 @@ public class WxTaskEntity {
     /** 大者先派 */
     private Integer priority;
 
-    /** PENDING | DISPATCHED | RUNNING | SUCCEEDED | FAILED | DEAD | CANCELLED（TASK_DISPATCH §3） */
+    /** PENDING | DISPATCHED | RUNNING | SUCCEEDED | FAILED | DEAD | CANCELLED */
     private String status;
 
     /** 认领时 +1；≥ maxAttempts → DEAD */

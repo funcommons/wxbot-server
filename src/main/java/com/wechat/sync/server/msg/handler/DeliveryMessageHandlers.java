@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * consumer 的投递确认 {@code delivery.report}（MESSAGE_API_DESIGN §5.2 #9，SUBSCRIPTION_DESIGN §4 / §6）。
+ * consumer 的投递确认 {@code delivery.report}（MESSAGE_API_DESIGN §5.2 #9， / §6）。
  * 认领在拉取接口的 {@code delivery} 流。
  *
  * <p>归一化（MESSAGE_API_DESIGN §4.4）：ack / nack 合并为 {@code delivery.report}（{@code outcome} 分派），

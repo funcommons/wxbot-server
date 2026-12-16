@@ -15,7 +15,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * admin 的任务与计划管理（MESSAGE_API_DESIGN §5.3 #18–#26，TASK_DISPATCH §6）：手工建任务、
+ * admin 的任务与计划管理（MESSAGE_API_DESIGN §5.3 #18–#26）：手工建任务、
  * 取消 / 死信重置、计划管理、任务与派发历史查询。
  *
  * <p>写操作一律走 {@link TaskService}（状态机与事务在 service）；列表也是 service 方法。

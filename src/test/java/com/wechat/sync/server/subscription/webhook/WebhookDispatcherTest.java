@@ -45,7 +45,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
- * WebhookDispatcher 单测（SUBSCRIPTION_DESIGN §5.1/§5.2/§5.4 + §12 裁决表）。零真网络：HTTP 走
+ * WebhookDispatcher 单测（§5.2/§5.4 + §12 裁决表）。零真网络：HTTP 走
  * 落盘缝隙 {@code HttpResponse<byte[]> send(HttpRequest)}（包级可覆写——本测试与被测类同包），
  * 投递经 worker 池异步执行，验证用 Mockito {@code timeout} + CountDownLatch 双保险。
  *

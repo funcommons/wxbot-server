@@ -20,7 +20,7 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import java.io.IOException;
 
 /**
- * REST 字节端点的严格档限流（API_DESIGN §9）：目前只剩 blob PUT 一档——每 IP 每分钟 60 次。
+ * REST 字节端点的严格档限流：目前只剩 blob PUT 一档——每 IP 每分钟 60 次。
  *
  * <p>消息化接口（{@code /v1/push}、{@code /v1/pull}、{@code /v1/ws}）不在这里：它们按「消息类型 / 流」
  * 逐条限流（{@code MessageRateLimiter}，配额在 {@code MessageType} 目录里），在 yml 的

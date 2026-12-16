@@ -10,7 +10,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_task_run 行：派发执行历史（append-only 日志）——一次派发一行，永不更新（TASK_DISPATCH §2.3）。
+ * wx_task_run 行：派发执行历史（append-only 日志）——一次派发一行，永不更新。
  *
  * <p>排障口径：「这条任务被派了几次、每次谁跑的、结果如何、租约丢没丢」。认领事务内插入；
  * complete/fail 时补 {@code finishedAt/outcome}；租约过期被回收则 {@code finishedAt} 保持 NULL、

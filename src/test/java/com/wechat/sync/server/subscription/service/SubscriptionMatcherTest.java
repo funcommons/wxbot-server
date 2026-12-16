@@ -62,7 +62,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * 订阅触发链路单测（mock mapper / mock matcher，只测匹配与编排；SQL 语义归 T10-8 真库 IT）：
- * ① 六键匹配矩阵（SUBSCRIPTION_DESIGN §2.2：键间 AND、数组=IN、keyword 大小写敏感、
+ * ① 六键匹配矩阵（键间 AND、数组=IN、keyword 大小写敏感、
  * include_revoked 缺省 true、'{}'=全量）——谓词在 {@link SubscriptionFilter.Parsed}；
  * ② 快照刷新语义（§3.3：refresh 前旧快照——新建订阅最多晚一个快照周期生效；坏 filter 跳过不拖垮快照）；
  * ③ 钩子编排（§3.1：{@link SubscriptionTrigger} 批量 enqueueBatch 入队、异常吞掉返回 -1——v1.1「吞掉+兜底」；
@@ -276,7 +276,7 @@ class SubscriptionMatcherTest {
 
     @Test
     void triggerSwallowsMatcherFailureAndInsertFailure() {
-        // §3.1 v1.1 口径核心锚：匹配/入队任一环失败吞掉（log.warn）返回 -1，不回滚不抛——
+        // 口径核心锚：匹配/入队任一环失败吞掉（log.warn）返回 -1，不回滚不抛——
         // 缺口由 60s 补扫兜底（消息落库是既成事实，投递失败不拖垮 ingest）
         SubscriptionMatcher brokenMatcher = mock(SubscriptionMatcher.class);
         given(brokenMatcher.match(eq(ACCOUNT), anyList()))

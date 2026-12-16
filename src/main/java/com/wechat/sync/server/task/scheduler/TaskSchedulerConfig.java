@@ -11,7 +11,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import java.time.OffsetDateTime;
 
 /**
- * 任务分发调度接线（TASK_DISPATCH §4.3）：全工程首个 @Scheduled。
+ * 任务分发调度接线：全工程首个 @Scheduled。
  *
  * <p>{@code @EnableScheduling} 挂在本配置类（task 模块自包含，不污染启动类）。节拍用
  * fixedDelay 而非 fixedRate：上一轮还没结束时绝不并发下一轮（Spring 默认调度线程池 1 线程，

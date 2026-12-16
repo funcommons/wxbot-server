@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_message_attachment 行：附件元数据先行，字节独立上传（API_DESIGN §4.4 / SYNCH_PLAN §9）。
+ * wx_message_attachment 行：附件元数据先行，字节独立上传。
  * uk 四元组 {@code (message_id, kind, tier, sha256)}；{@code sha256} 缺省 {@code ''} 表示明文尚未取得，
  * {@code blob_sha256} 允许后回填（T5 blob 文件库）。
  */

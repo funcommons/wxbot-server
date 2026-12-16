@@ -21,7 +21,7 @@ import java.sql.SQLException;
  *
  * <p>仅由 {@code @TableField(typeHandler = IntArrayTypeHandler.class)} +
  * {@code @TableName(autoResultMap = true)} 引用（wx_contact.tagIds），无需注册为全局 Bean。
- * 标签必须走 {@code INT[] + intarray}，禁 JSONB / varchar[] / bigint[]（DB_DESIGN §7）。
+ * 标签必须走 {@code INT[] + intarray}，禁 JSONB / varchar[] / bigint[]。
  */
 @MappedTypes(int[].class)
 @MappedJdbcTypes(JdbcType.ARRAY)

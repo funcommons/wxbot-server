@@ -26,7 +26,7 @@ import java.util.Objects;
 import java.util.Set;
 
 /**
- * 订阅 CRUD（SUBSCRIPTION_DESIGN §2.2/§9）：filter 校验/规范化/hash、重复订阅幂等、软删。
+ * 订阅 CRUD（§9）：filter 校验/规范化/hash、重复订阅幂等、软删。
  *
  * <p><b>防重复订阅（API 层闸门）</b>：{@code uk(consumer_id, filter_hash)}（部分唯一，软删行除外）——
  * 同 consumer 同条件重复 POST <b>不报错</b>，返回既有行 + {@code already_exists=true}；

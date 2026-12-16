@@ -26,7 +26,7 @@ import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.BDDMockito.given;
 
 /**
- * SubscriptionSchedulerConfig 单测（SUBSCRIPTION_DESIGN §8 拨轮参数 + catch-all 纪律，先例
+ * SubscriptionSchedulerConfig 单测（拨轮参数 + catch-all 纪律，先例
  * TaskSchedulerConfig）。纯反射 + mock，零 Spring 上下文、零 DB。
  *
  * <p>落盘 API 对齐记录：包 {@code subscription.scheduler}；ctor 注 <b>五依赖</b>

@@ -12,7 +12,7 @@ import java.util.Set;
  *
  * <p>不可变；由 {@link ChatDirectoryLoader} 从 wx_contact（昵称、备注）/ wx_group（群名）/
  * wx_conversation（会话显示名）载入，随订阅快照每 30 秒换一份整的（触发在 ingest 事务内，<b>零额外 DB 读</b>，
- * SUBSCRIPTION_DESIGN §3.3 的约束不变）。按用户名存、不带账号维度：消息是跨账号的全局事实（wx_message 没有账号列），
+ * 的约束不变）。按用户名存、不带账号维度：消息是跨账号的全局事实（wx_message 没有账号列），
  * 同一个会话在几个账号下各有一份记录时都挂在这一个用户名下面，查询时再按订阅的 {@code accounts} 条件裁
  * （见 {@link #lookup}）。
  *

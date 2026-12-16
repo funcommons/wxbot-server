@@ -10,7 +10,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * 查询接口响应 VO 集合（API_DESIGN §5）。字段驼峰，线上由 framework4j-web 统一转 snake_case，
+ * 查询接口响应 VO 集合。字段驼峰，线上由 framework4j-web 统一转 snake_case，
  * Long → String（JS 精度安全，§2.2——计数类 Long 也会落 String，与 §2.2「计数为 Number」的出入
  * 是框架全局行为，T4 的 size/blobs_needed 已登记同款出入）。
  */
@@ -120,7 +120,7 @@ public final class QueryVOs {
 
     /**
      * §5.3 / §5.4 / §5.5 消息 VO。列表/检索项 {@code contentRaw / dedupKey / attachments} 恒 null
-     * （大字段按需取，DB_DESIGN §12.2）；仅 §5.4 详情单条填充全文与附件元数据。
+     * （大字段按需取）；仅 §5.4 详情单条填充全文与附件元数据。
      * {@code sources} 是来源摘要 {@code [{account, shard, local_id}]}（§5.3）。
      */
     public record MessageVO(String id, String chatUsername, Boolean isGroup, String serverId,

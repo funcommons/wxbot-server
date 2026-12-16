@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""T10-9 订阅域真机验收脚本（SUBSCRIPTION_DESIGN §2~§8）。
+"""T10-9 订阅域真机验收脚本。
 
 只用标准库；不 import wechatauto；不碰本机微信库。全部流量打本地 8080 服务端，
 全程走消息化接口（POST /v1/push、POST /v1/pull；旧 REST 同步接口已于 2026-12-03 拆除）。

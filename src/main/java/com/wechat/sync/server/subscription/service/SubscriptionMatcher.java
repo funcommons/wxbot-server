@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 订阅内存匹配器（SUBSCRIPTION_DESIGN §3.3）：订阅量级 &lt;100 → 全量载入内存快照，
+ * 订阅内存匹配器：订阅量级 &lt;100 → 全量载入内存快照，
  * 匹配在 Java 内做 O(订阅数) 字段比较——触发在 ingest 事务内<b>零额外 DB 读</b>；
  * SQL 匹配（GIN）只在兜底补扫里用（{@code backstopEnqueue}）。
  *

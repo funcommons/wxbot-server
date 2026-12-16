@@ -10,7 +10,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_subscription 行：条件订阅（SUBSCRIPTION_DESIGN §2.2）——filter（JSONB）+ 投递形式 + 顺序/重试参数。
+ * wx_subscription 行：条件订阅——filter（JSONB）+ 投递形式 + 顺序/重试参数。
  *
  * <p>{@code filter} 是全包**唯一 jsonb 列**：实体侧 String 文本透传 + {@link JsonbTypeHandler}
  * 写入（口径同 {@code WxTaskEntity.payload}）；{@code filter_hash} = 规范化条件的 sha256，
@@ -32,7 +32,7 @@ public class WxSubscriptionEntity {
     /** 订阅名称（展示/排障用，可空） */
     private String name;
 
-    /** 匹配条件 JSONB 文本透传（'{}' = 全量订阅；键之间 AND，语义见 SUBSCRIPTION_DESIGN §2.2） */
+    /** 匹配条件 JSONB 文本透传（'{}' = 全量订阅；键之间 AND，语义） */
     @TableField(typeHandler = JsonbTypeHandler.class)
     private String filter;
 

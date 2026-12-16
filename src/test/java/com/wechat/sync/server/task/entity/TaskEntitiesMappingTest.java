@@ -20,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * v5 四实体（wx_task / wx_task_run / wx_task_schedule / wx_reg_code）的 MyBatis Plus 映射单测：
  * 表名、property→column snake_case、雪花 IdType、JSONB=String 透传 / TIME=LocalTime /
- * TIMESTAMPTZ=OffsetDateTime、is_deleted 存在且 Integer（对齐 schema.sql v5 增量块，TASK_DISPATCH §2）。
+ * TIMESTAMPTZ=OffsetDateTime、is_deleted 存在且 Integer（对齐 schema.sql v5 增量块）。
  */
 class TaskEntitiesMappingTest {
 

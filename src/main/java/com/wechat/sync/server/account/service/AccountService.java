@@ -27,7 +27,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * 账号注册 / 查询 / 注销（API_DESIGN §5.1、§6）。
+ * 账号注册 / 查询 / 注销（§6）。
  *
  * <p>软删语义：{@code is_deleted=1}（应用层更新，唯一索引 uk_wx_account_account 仅约束
  * {@code is_deleted=0}，故删后可重注册）；注销附带吊销该账号全部令牌。

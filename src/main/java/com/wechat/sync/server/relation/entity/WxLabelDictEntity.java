@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_label_dict 行：标签字典（API_DESIGN §4.1 labels / DB_DESIGN §7）。
+ * wx_label_dict 行：标签字典（labels）。
  *
  * <p><strong>id 是 SERIAL(int4)</strong>——intarray 不支持 bigint[]，{@code wx_contact.tag_ids} 存的就是它，
  * 故主键用 {@code IdType.AUTO}（INSERT 不带 id，DB 生成后经 getGeneratedKeys 回填实体），与其它实体的
@@ -29,7 +29,7 @@ public class WxLabelDictEntity {
 
     private Integer sortOrder;
 
-    /** DB | UI（DB 只有定义，成员关系靠 UI，DB_DESIGN §7/§8） */
+    /** DB | UI（DB 只有定义，成员关系靠 UI，/§8） */
     private String source;
 
     private Integer memberCount;

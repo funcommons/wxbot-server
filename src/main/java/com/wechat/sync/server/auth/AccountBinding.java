@@ -12,10 +12,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 账号绑定校验（API_DESIGN §3 硬规则）：client 令牌 claims 的 {@code account}
+ * 账号绑定校验（硬规则）：client 令牌 claims 的 {@code account}
  * 必须与上报载荷的 {@code account} 一致，且账号已注册。
  *
- * <p>防止一个客户端冒写别的账号的来源行（SYNCH_PLAN §6.1）。供上报类消息
+ * <p>防止一个客户端冒写别的账号的来源行。供上报类消息
  * （{@code message.report} / {@code relation.report} / {@code heartbeat.report}）的处理器在落库前调用。
  */
 @Component

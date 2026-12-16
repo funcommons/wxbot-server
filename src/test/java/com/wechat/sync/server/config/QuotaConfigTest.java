@@ -36,7 +36,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
- * REST 字节端点严格档的拦截器逻辑单测（API_DESIGN §9）：blob PUT 每 IP 每分钟 60 次，
+ * REST 字节端点严格档的拦截器逻辑单测：blob PUT 每 IP 每分钟 60 次，
  * 桶用固定值 {@code /v1/blobs/}（内容寻址下按 URI 分桶等于不限）。
  *
  * <p>旧 REST 接口拆除（2026-12-03）后这里只剩这一档：订阅域的 600 档、上报族的 30 / 6 档随端点一起下线，

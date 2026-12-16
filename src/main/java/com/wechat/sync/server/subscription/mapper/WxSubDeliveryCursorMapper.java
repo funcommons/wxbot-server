@@ -6,7 +6,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Update;
 
 /**
- * wx_sub_delivery_cursor Mapper：补扫水位行级 upsert（SUBSCRIPTION_DESIGN §2.4）。
+ * wx_sub_delivery_cursor Mapper：补扫水位行级 upsert。
  */
 public interface WxSubDeliveryCursorMapper extends BaseMapper<WxSubDeliveryCursorEntity> {
 

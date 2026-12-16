@@ -42,7 +42,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 /**
- * 注册码服务单测（TASK_DISPATCH §2.1 v1.1）：签发明文格式与哈希落库、撞哈希重生成与上限、
+ * 注册码服务单测（v1.1）：签发明文格式与哈希落库、撞哈希重生成与上限、
  * 分页审计视图（不回明文）、作废三分支、自助注册校验次序（10102→10400→10402×3→10401→打点）。
  * SQL 文本与并发双消费不在此测（真库 IT 职责），LambdaWrapper 只验证「被调」不拆内容。
  */

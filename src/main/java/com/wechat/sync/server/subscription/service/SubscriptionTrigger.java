@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 订阅触发钩子（SUBSCRIPTION_DESIGN §3.1 主路径）：ingest 同事务内，对「本批真正 INSERT 的新消息」
+ * 订阅触发钩子（主路径）：ingest 同事务内，对「本批真正 INSERT 的新消息」
  * 内存匹配入队——消息落库与投递行<b>原子提交</b>（零丢失窗口；客户端幂等重放经 dedup_key 去重
  * 不会二次触发）。
  *

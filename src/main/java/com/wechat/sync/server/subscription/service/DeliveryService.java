@@ -44,7 +44,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 投递服务（SUBSCRIPTION_DESIGN §4 状态机 / §5 WEBHOOK / §6 POLL）——队列原语全部复用
+ * 投递服务（状态机 / §5 WEBHOOK / §6 POLL）——队列原语全部复用
  * wx_task 验证过的语义：{@code lease_id} 汇报凭据、终态保留凭据、条件 UPDATE 0 行 →
  * 终态重放判定（同 lease 幂等 / 异 lease 10606，口径同 TaskService.replayOrLeaseLost）。
  *
@@ -166,7 +166,7 @@ public class DeliveryService {
     }
 
     /**
-     * 取消费者 WEBHOOK 密钥的 sha256hex（T10-5 HMAC 签名密钥 = 库存 hash，§5.1 v1.1 口径）。
+     * 取消费者 WEBHOOK 密钥的 sha256hex（T10-5 HMAC 签名密钥 = 库存 hash）。
      * 消费者行缺失（认领后被软删/物理删除，映射查无）→ null——dispatcher 侧按配置错走
      * 失败汇报退避，与「URL 双空」同款兜底（不打 complete、不打死信直通车）。
      */
@@ -415,7 +415,7 @@ public class DeliveryService {
     }
 
     /**
-     * 误投重投 / 重订阅（§4 v1.1 救济，v1.2.1 扩到 SKIPPED）：DELIVERED / SKIPPED → PENDING
+     * 误投重投 / 重订阅（救济，v1.2.1 扩到 SKIPPED）：DELIVERED / SKIPPED → PENDING
      * （attempts 续算、立即到期、error 清空）。DELIVERED 覆盖「服务端已标成功但消费方声称未收到」，
      * SKIPPED 覆盖「跳过错了要重新入队」；PENDING/DISPATCHED 本就未投定 / DEAD 走 requeue-dead → 10402。
      */
@@ -439,7 +439,7 @@ public class DeliveryService {
     }
 
     /**
-     * 跳过（§4 v1.2.1，类 MQ 的 discard）：PENDING → SKIPPED（终态，不再投递）。
+     * 跳过（v1.2.1，类 MQ 的 discard）：PENDING → SKIPPED（终态，不再投递）。
      * 只动投递行（「投递意图」），原消息 wx_message 不动。DISPATCHED 在飞不拦（等它回到 PENDING
      * 再跳）；已是终态 → 10402。0 行命中 = 并发竞态（被认领 / 被清理），按当前态定性。
      */
@@ -467,7 +467,7 @@ public class DeliveryService {
     }
 
     /**
-     * 清队（§4 v1.2.1，类 MQ 的 purge queue）的管理端入口（{@code delivery.skip_pending}）：
+     * 清队（v1.2.1，类 MQ 的 purge queue）的管理端入口（{@code delivery.skip_pending}）：
      * 整订阅 PENDING → SKIPPED，返回跳过行数。订阅不存在 → 10605（同 requeueDeadAsAdmin 口径）。
      * <b>不发逐行 {@code delivery.changed}</b>——清队一次可能出队几百行，逐行发会刷爆事件流；
      * 管理端动作后自行刷新，其它页面靠下次列表请求看到新状态。

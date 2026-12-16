@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_reg_code 行：一次性自助注册码——库只存 sha256 不存明文（TASK_DISPATCH §2.1）。
+ * wx_reg_code 行：一次性自助注册码——库只存 sha256 不存明文。
  *
  * <p>明文只在签发响应出现一次；消费即 {@code usedAt} 打点（一次性）；管理员作废 = 软删。
  * 部分唯一索引 {@code uk_wx_reg_code_hash} 仅约束 {@code isDeleted=0}（软删后同哈希可再签）。

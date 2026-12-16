@@ -3,7 +3,7 @@ package com.wechat.sync.server.subscription.service;
 import java.util.List;
 
 /**
- * 投递域 VO 集（SUBSCRIPTION_DESIGN §5.1/§6）：WEBHOOK 载荷与 POLL 拉取<b>共用</b>的 message
+ * 投递域 VO 集（§6）：WEBHOOK 载荷与 POLL 拉取<b>共用</b>的 message
  * 摘要结构 + POLL 响应/汇报 VO + dispatcher 任务项。
  *
  * <p>ID 出参口径：{@code Long} 字段依赖框架 Jackson 全局 Long→String（mc-api-spec 防精度丢失），
@@ -51,8 +51,8 @@ public final class DeliveryVOs {
      * dispatcher 不得重新序列化（键序漂移会让签名与体不一致）。
      *
      * <p>{@code secretHash} 是消费者 WEBHOOK 密钥的 sha256hex（T10-4 补带——库存即签名密钥：
-     * 签名密钥口径 = {@code sha256hex(secret)}，服务端直接用库存 hash 签，SUBSCRIPTION_DESIGN
-     * §5.1 v1.1 补记 / §12 裁决表；明文永不出库）。NULL = 消费者未配置 WEBHOOK 凭据。
+     * 签名密钥口径 = {@code sha256hex(secret)}，服务端直接用库存 hash 签，
+     * 明文永不出库）。NULL = 消费者未配置 WEBHOOK 凭据。
      */
     public record WebhookDeliveryTask(long deliveryId, String leaseId, int attempts, long consumerId,
                                       String url, String payloadJson, String secretHash) {

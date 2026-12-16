@@ -3,7 +3,7 @@ package com.wechat.sync.server.account.dto;
 import java.time.OffsetDateTime;
 
 /**
- * {@code reg_code.issue} 回执 VO（TASK_DISPATCH §6）：明文码 + 元数据。
+ * {@code reg_code.issue} 回执 VO：明文码 + 元数据。
  *
  * <p>{@code code} 是**全生命周期唯一一次**明文返回——库存 sha256 哈希（RegCodeService），
  * 列表 {@code reg_code.list} 的 {@code RegCodeVO} 刻意不含该字段；管理员须当场

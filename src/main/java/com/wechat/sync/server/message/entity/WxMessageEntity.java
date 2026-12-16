@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_message 行：跨账号去重后的全局消息事实（schema.sql / SYNCH_PLAN §4）。
+ * wx_message 行：跨账号去重后的全局消息事实（schema.sql）。
  *
  * <p>{@code dedup_key} 是唯一权威键（uk_wx_message_dedup_key）：{@code srv:<server_id>} 首选、
  * {@code fb:<chat>|<sender>|<ts>|<sha>} 兜底；不变量 {@code ck_wx_message_srv_dedup} 要求 server_id

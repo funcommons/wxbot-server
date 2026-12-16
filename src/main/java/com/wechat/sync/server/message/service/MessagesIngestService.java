@@ -47,7 +47,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 消息批 ingest：{@code message.report} 落库（API_DESIGN §4.2 / SYNCH_PLAN §4 + §6.4）——去重核心。
+ * 消息批 ingest：{@code message.report} 落库（§6.4）——去重核心。
  *
  * <p>事务边界 = 一个 (account, chat) 批：编程式 {@link TransactionTemplate} 逐 chat 开事务，<strong>整 chat
  * 批原子、chat 间独立</strong>（一个 chat 落库失败只把该 chat 消息记入 error[]，其余 chat 照常提交）。
@@ -58,7 +58,7 @@ import java.util.regex.Pattern;
  * 整批无一条合法 → 10100（data=null）。校验分级：account 缺失 10101（处理器先于绑定校验）、
  * 元素必填/格式 10102、整批 chats 空 10100——三者响应均带 {@code error[]}（field + value，§2.1）。
  *
- * <p>并发取舍（SYNCH_PLAN §8）：多客户端同时上报靠 dedup_key UNIQUE 与来源行四元组 uk 兜住，不做分布式锁——
+ * <p>并发取舍：多客户端同时上报靠 dedup_key UNIQUE 与来源行四元组 uk 兜住，不做分布式锁——
  * 「先查后写」窗口内两客户端同撞一条 fb→srv 合并时，后到者在 UPDATE 命中唯一索引抛 DuplicateKeyException，
  * 该 chat 整体回滚进 error[]，客户端幂等重放自愈（fb 键已被改写，重放走 srv 命中 unchanged）。
  */
@@ -97,7 +97,7 @@ public class MessagesIngestService {
     private final TransactionTemplate transactionTemplate;
 
     /**
-     * 订阅触发钩子（T10-3，SUBSCRIPTION_DESIGN §3.1；可选依赖）。<b>字段注入而非构造器注入</b>：
+     * 订阅触发钩子（T10-3，；可选依赖）。<b>字段注入而非构造器注入</b>：
      * 本类的构造器（Lombok {@code @RequiredArgsConstructor}）自 T4 起被既有单测直接 new——
      * 加参数即破坏既有测试与调用点；订阅域是增强能力而非 ingest 的必要依赖，缺省 null 零行为
      * （守卫见 {@link #triggerSubscriptions}）。
@@ -194,7 +194,7 @@ public class MessagesIngestService {
     }
 
     /**
-     * 订阅触发钩子（T10-3，SUBSCRIPTION_DESIGN §3.1）：<b>同一 chat 事务内</b>对「本批真正 INSERT
+     * 订阅触发钩子（T10-3）：<b>同一 chat 事务内</b>对「本批真正 INSERT
      * 的新消息」匹配入队（merged/unchanged 不触发——旧消息早已投递过），投递行与消息原子提交
      * （零丢失窗口；客户端幂等重放经 dedup_key 去重不会二次触发）。失败口径（v1.1 定稿）：
      * trigger 内部自吞（log.warn）不回滚消息事务，缺口由 SubscriptionBackstopService 补扫兜底。
@@ -219,10 +219,10 @@ public class MessagesIngestService {
      * else 覆盖观测字段，action=unchanged
      * </pre>
      *
-     * <p>为什么要兜底（SYNCH_PLAN §4.3 实测）：自己发的消息 <strong>server_id 落库瞬间为 0、≈160ms 后被
+     * <p>为什么要兜底（实测）：自己发的消息 <strong>server_id 落库瞬间为 0、≈160ms 后被
      * 原地改写为非 0</strong>（local_id / sort_seq 不变）——上一轮只能按 fb: 键落库，本轮带着 srv: 键回来。
      * 只按入参键查会查无 → INSERT → <strong>同一条消息裂成两行</strong>，且 fb 行永远没人改键、
-     * API_DESIGN §4.2 的 action=merged 永远不出现。两级兜底覆盖两种真实形态：
+     * 的 action=merged 永远不出现。两级兜底覆盖两种真实形态：
      * ② fb 键可重算（sender 观测一致）→ 直接按键命中；③ fb 键不可重算（两次上报 sender 一个缺失一个
      * 解析出来了，拼出来的键必然不同）→ 用 {@code wx_message_source_rel} 的 (account, chat_username,
      * shard, local_id) 四元组定位「同一源侧键 ↔ 同一行」的权威映射；命中的行若已是 srv: 形态（srv 键
@@ -267,7 +267,7 @@ public class MessagesIngestService {
     }
 
     /**
-     * fb 兜底键拼装（SYNCH_PLAN §4.1）：{@code fb:&lt;chat&gt;|&lt;sender&gt;|&lt;create_time_raw&gt;|&lt;sha256&gt;}，
+     * fb 兜底键拼装：{@code fb:&lt;chat&gt;|&lt;sender&gt;|&lt;create_time_raw&gt;|&lt;sha256&gt;}，
      * sender 缺失空串占位——「未解析出发送者」是合法观测，键必须稳定可重算。
      * validate 首次落库与 upsertMessage 兜底一共用这一份实现，避免两处拼装漂移导致兜底永远查不中。
      */
@@ -277,7 +277,7 @@ public class MessagesIngestService {
     }
 
     /**
-     * 兜底二（SYNCH_PLAN §6.4）：按源侧四元组反查消息行——{@code wx_message_source_rel} 是
+     * 兜底二：按源侧四元组反查消息行——{@code wx_message_source_rel} 是
      * 「同一源侧键 ↔ 同一行」的权威映射，fb 键漂移（sender 观测前后不一致）时靠它兜住。
      */
     private WxMessageEntity selectBySourceCoord(String account, String chatUsername, ValidMessage vm) {
@@ -300,7 +300,7 @@ public class MessagesIngestService {
     }
 
     /**
-     * fb→srv 补键合并（SYNCH_PLAN §6.4 / §4.3「原地改写」实测姿势）。
+     * fb→srv 补键合并（§4.3「原地改写」实测姿势）。
      * 唯一入口是 {@link #upsertMessage} 的两级兜底（入参 srv: 键 ① 主查找落空后，兜底一 fb 键 /
      * 兜底二源侧四元组命中的 fb: 行）——即「同一源侧键的 server_id 从 0 变非 0」这一实测场景：
      * ① srv 新键无主 → 原 fb 行同一条 UPDATE 改键 + 写 server_id（ck_wx_message_srv_dedup 同步满足），
@@ -581,7 +581,7 @@ public class MessagesIngestService {
     }
 
     /**
-     * server_id 归一化（API_DESIGN §2.2 / SYNCH_PLAN §4.1）：有效（非 null 非 "0" 非 blank 且解析后 &gt;0）
+     * server_id 归一化：有效（非 null 非 "0" 非 blank 且解析后 &gt;0）
      * → srv:&lt;id&gt;；{@link Long#parseLong} 失败（BIGINT 溢出，实测 7.7×10¹⁸）→ server_id=NULL +
      * server_id_raw=&lt;串&gt; + srv:&lt;串&gt;（ck_wx_message_srv_dedup 的 NULL 分支放行）；0 / 负数 → 兜底键 fb:。
      */
@@ -638,7 +638,7 @@ public class MessagesIngestService {
 
     /**
      * 参数校验类抛错的统一出口：field / rejectedValue 装进 {@code errorDetail}（{@code List<ApiError>}），
-     * GlobalExceptionHandler 翻成 {@code error[]}（API_DESIGN §2.1：field/code/message/value）。
+     * GlobalExceptionHandler 翻成 {@code error[]}（field/code/message/value）。
      * 框架 1.10.0 只有三参构造器可同时带诊断 message 与 errorDetail（标了 @Deprecated，但无替代签名）。
      */
     private static ApiException paramError(ApiCode apiCode, String errorCode, String field,

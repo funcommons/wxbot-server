@@ -45,7 +45,7 @@ import java.util.zip.GZIPInputStream;
  *
  * <p><b>注册口径（见 {@code MessageTransportFiltersConfig}）</b>：只注册到 {@code /v1/push}，且排在
  * 链首（下游拿到的就是解压后的体）。{@code PUT /v1/blobs/{sha256}} <b>绝不进</b>本过滤器：blob 是
- * 原始字节流，服务端按收到的字节算 sha256 校验（API_DESIGN §2.3 10602），解压即损坏，且内容寻址的
+ * 原始字节流，服务端按收到的字节算 sha256 校验（10602），解压即损坏，且内容寻址的
  * 地址就是压缩前的 sha256。
  *
  * <p><b>响应侧不处理</b>：契约未约定响应压缩，本服务响应不压缩，无需对应 {@code Accept-Encoding} 逻辑。

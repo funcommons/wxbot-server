@@ -3,7 +3,7 @@ package com.wechat.sync.server.subscription.service;
 import java.util.List;
 
 /**
- * 一个会话在匹配时的事实：用户名、是不是群、叫得出口的名字、备注（SUBSCRIPTION_DESIGN §2.2 会话范围）。
+ * 一个会话在匹配时的事实：用户名、是不是群、叫得出口的名字、备注（会话范围）。
  * 由 {@link ChatDirectory#lookup} 按订阅的账号条件裁出来，不可变。
  *
  * @param username 会话用户名（私聊是对方 wxid，群是 xxx@chatroom）；消息没有会话名时为 null

@@ -18,13 +18,13 @@ import org.springframework.stereotype.Component;
 
 /**
  * client 的任务汇报：{@code task.report} / {@code task.renew}（MESSAGE_API_DESIGN §5.2 #7–#8，
- * TASK_DISPATCH §4 / §6）。认领在拉取接口的 {@code task} 流（{@code TaskPullStream}）。
+ * / §6）。认领在拉取接口的 {@code task} 流（{@code TaskPullStream}）。
  *
  * <p>主体归属：任务账号直接取 client 令牌的 {@code claims.account}（{@link MessagePrincipal#account()}），
  * 缺失视同越权（10300）；{@link TaskService} 内再做 {@code AccountBinding.checkBound}
  * （token ↔ 入参一致）+ {@code requireOwnedTask}（任务行归属比对）双层校验。
  *
- * <p>重放语义（§4.2 v1.1）：对「同 lease 的终态重放」返回 code=0（{@code replayed=true}，result / error 为
+ * <p>重放语义：对「同 lease 的终态重放」返回 code=0（{@code replayed=true}，result / error 为
  * 既有值）——客户端网络重试不报错；租约失效一律 10603 由 service 抛出透传。
  *
  * <p>归一化（MESSAGE_API_DESIGN §4.4）：complete / fail 合并为 {@code task.report}（按 {@code outcome}

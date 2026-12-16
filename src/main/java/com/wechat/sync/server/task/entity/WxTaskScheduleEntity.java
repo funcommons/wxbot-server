@@ -11,7 +11,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 
 /**
- * wx_task_schedule 行：周期计划（物化源）——调度器扫 nextMaterializeAt 生成 wx_task（TASK_DISPATCH §2.4）。
+ * wx_task_schedule 行：周期计划（物化源）——调度器扫 nextMaterializeAt 生成 wx_task。
  *
  * <p>account NULL = 对全部注册账号生效（物化时展开）；target '*' = 账号内按策略展开。
  * interval_seconds 与 daily_at 二选一，两者都空 = 仅手工；服务层创建/启用时强制

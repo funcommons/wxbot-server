@@ -39,7 +39,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 任务分发核心（TASK_DISPATCH §3~§5）：认领 / 汇报 / 回收 / 物化四个原子操作 + admin 辅助。
+ * 任务分发核心：认领 / 汇报 / 回收 / 物化四个原子操作 + admin 辅助。
  *
  * <p>协议要点（v1.1）：认领 = SKIP LOCKED 一条 SQL（{@link WxTaskMapper#claimTasks}）；
  * 汇报先做<b>终态重放判定</b>再条件 UPDATE（终态行保留 lease_id 作重放凭据）；回收与 run 日志
@@ -79,14 +79,14 @@ public class TaskService {
     private static final Set<String> ACTIVE_STATUSES = Set.of(ST_PENDING, ST_DISPATCHED, ST_RUNNING);
 
     /**
-     * 任务列表 status 过滤值全域。FAILED 当前无写入方（fail 非重试直落 DEAD，§3 v1.1 口径），
+     * 任务列表 status 过滤值全域。FAILED 当前无写入方（fail 非重试直落 DEAD），
      * 保留为过滤值兼容 DDL 注释域与历史数据。
      */
     private static final Set<String> STATUS_FILTERS = Set.of(
             ST_PENDING, ST_DISPATCHED, ST_RUNNING, ST_SUCCEEDED, "FAILED", ST_DEAD, ST_CANCELLED);
 
     /**
-     * 可重放终态（§4.2 v1.1）：complete/fail 的「同 lease 重放返回同一终态」只对<b>客户端写下的</b>
+     * 可重放终态：complete/fail 的「同 lease 重放返回同一终态」只对<b>客户端写下的</b>
      * 终态生效。CANCELLED 不在其中——管理员取消的行没有客户端结果可重放，迟到回报一律 10603（§6）。
      */
     private static final Set<String> REPLAYABLE_TERMINALS = Set.of(ST_SUCCEEDED, ST_DEAD);
@@ -317,7 +317,7 @@ public class TaskService {
     }
 
     /**
-     * 终态重放判定（§4.2 v1.1，UPDATE 之前查）：
+     * 终态重放判定（UPDATE 之前查）：
      * <ul>
      *   <li>可重放终态（SUCCEEDED/DEAD）且 lease 一致 → 返回既有 result/error（重放成功，不报错）</li>
      *   <li>可重放终态但 lease 不一致 → 10603（租约已易主）</li>

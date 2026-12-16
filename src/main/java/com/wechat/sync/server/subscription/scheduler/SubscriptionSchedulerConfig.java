@@ -16,7 +16,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import java.time.OffsetDateTime;
 
 /**
- * 订阅投递调度接线（SUBSCRIPTION_DESIGN §8 拨轮参数，T10-5）。风格照
+ * 订阅投递调度接线（拨轮参数，T10-5）。风格照
  * {@link com.wechat.sync.server.task.scheduler.TaskSchedulerConfig}：fixedDelay（上一轮没结束
  * 绝不并发下一轮）+ initialDelay 错峰 + catch-all warn（可恢复常态「本轮失败下轮重试」，不升告警）。
  *

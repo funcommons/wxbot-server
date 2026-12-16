@@ -29,7 +29,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 令牌签发 / 轮换 / 吊销（API_DESIGN §3、§6）。
+ * 令牌签发 / 轮换 / 吊销（§6）。
  *
  * <p>签发走 framework4j-accesstoken：{@link RefreshTokenService#generateTokenPair}（内部复用
  * {@link AccessTokenGenerator#generateToken}），不自造 JWT；吊销用框架的撤销 Set + family 清理。
@@ -125,7 +125,7 @@ public class TokenService {
     }
 
     /**
-     * refresh 型别令牌轮换（TASK_DISPATCH §6，{@code auth.refresh}）：
+     * refresh 型别令牌轮换（{@code auth.refresh}）：
      * 旧 refresh 换新令牌对。框架语义：一次性轮转（旧 jti 标记 consumed，新 jti 写入 family）
      * + 重用检测（旧 refresh 被复用 → 撤销整族 + 毒丸）。
      *

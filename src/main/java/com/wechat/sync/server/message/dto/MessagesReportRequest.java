@@ -6,7 +6,7 @@ import jakarta.validation.constraints.Size;
 import java.util.List;
 
 /**
- * {@code message.report} 的 data（API_DESIGN §4.2）：顶层 {@code account} + {@code batch_ref} + chats[]。
+ * {@code message.report} 的 data：顶层 {@code account} + {@code batch_ref} + chats[]。
  * JSON 字段名 snake_case 由 framework4j-web 全局 PropertyNamingStrategy 转换（record 组件用驼峰）。
  *
  * <p>类型纪律（§2.2）：{@code serverId}/{@code serverIdRaw}/{@code typeCode} 为 String（实测值超 JS
@@ -26,7 +26,7 @@ public record MessagesReportRequest(
         @Size(max = 1000, message = "chats 数量不能超过 1000")
         List<@Valid ChatItem> chats) {
 
-    /** 会话批：一个 (account, chat) 一个事务边界（SYNCH_PLAN §6.4：整 chat 原子、chat 间独立）。 */
+    /** 会话批：一个 (account, chat) 一个事务边界（整 chat 原子、chat 间独立）。 */
     public record ChatItem(
             @Size(max = 64, message = "chat_username 长度不能超过 64")
             String chatUsername,

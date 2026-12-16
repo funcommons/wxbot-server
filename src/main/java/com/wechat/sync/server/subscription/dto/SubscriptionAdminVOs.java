@@ -8,7 +8,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * 订阅域管理端 VO 集（SUBSCRIPTION_DESIGN §2.1/§2.2 + T10-6）。
+ * 订阅域管理端 VO 集（§2.2 + T10-6）。
  *
  * <p>ID 出参一律 Long（框架 Jackson 全局 Long→String，mc-api-spec ID String 口径）。
  * <b>凭据哈希永不回显</b>（tokenHash/secretHash 不进任何 VO）——明文只在创建响应出现一次
@@ -22,7 +22,7 @@ public final class SubscriptionAdminVOs {
     /**
      * 建消费者响应：{@code pollToken}/{@code webhookSecret} 明文<b>只此一次</b>（按需生成——
      * 未启用的那把为 null）；服务端库存只有 sha256（WEBHOOK 签名密钥口径 = sha256hex(secret)，
-     * §5.1 v1.1 补记——消费方拿到明文后自行 sha256 作 HMAC key）。
+     * 补记——消费方拿到明文后自行 sha256 作 HMAC key）。
      */
     public record ConsumerCreatedVO(Long id, String name, String pollToken, String webhookSecret,
                                     String webhookUrl, String remark, OffsetDateTime createdAt) {

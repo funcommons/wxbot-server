@@ -769,7 +769,7 @@ class QueryServiceTest {
         verify(messageQueryMapper).pageDedup(any(), eq(CHAT));
     }
 
-    /** ingest-batches：显式列清单排除 error 大字段（DB_DESIGN §12.2）+ 钳制转发 + 行映射。 */
+    /** ingest-batches：显式列清单排除 error 大字段+ 钳制转发 + 行映射。 */
     @Test
     @SuppressWarnings("unchecked")
     void ingestBatchesExcludeErrorColumnAndMapRowsWithClampedPage() {

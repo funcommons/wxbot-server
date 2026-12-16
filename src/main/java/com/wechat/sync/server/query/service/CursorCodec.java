@@ -11,7 +11,7 @@ import java.time.ZoneOffset;
 import java.util.Base64;
 
 /**
- * 消息流 keyset 游标编解码（API_DESIGN §2.4 / DB_DESIGN §12.3）。
+ * 消息流 keyset 游标编解码。
  *
  * <p>游标是<strong>服务端不透明串</strong>：{@code Base64Url(createTimeMillis + ":" + id)}，
  * 对应 {@code (create_time, id)} 倒序 keyset 的「上一页最后一条」。客户端只可原样回传，
@@ -19,7 +19,7 @@ import java.util.Base64;
  * 缺冒号分隔、非数字、越界（millis&lt;0 / id≤0）一律 {@code 10102}（field=cursor），
  * 杜绝把不可信输入拼进 keyset 谓词。
  *
- * <p>时间取 {@code create_time} 的 UTC epoch 毫秒（排序权威是微信侧数据事实，API_DESIGN D5）；
+ * <p>时间取 {@code create_time} 的 UTC epoch 毫秒（排序权威是微信侧数据事实，D5）；
  * 同毫秒多消息由 id 兜底保证全序。{@code create_time} 为 NULL 的行在 PG
  * {@code ORDER BY DESC} 下排最前、只可能出现在第一屏，且永远进不了游标（编码侧不会遇到）。
  */

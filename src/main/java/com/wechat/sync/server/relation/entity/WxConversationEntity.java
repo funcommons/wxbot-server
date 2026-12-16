@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_conversation 行：会话（API_DESIGN §4.1 conversations）。
+ * wx_conversation 行：会话（conversations）。
  *
  * <p>按 {@code (account, username)} 存（部分唯一索引 uk 仅约束 {@code is_deleted=0}）；
  * display_name 口径 remark or nick_name or username（读取层归一）。upsert 覆盖业务字段但保留

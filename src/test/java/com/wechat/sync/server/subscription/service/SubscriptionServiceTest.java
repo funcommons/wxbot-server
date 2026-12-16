@@ -51,9 +51,9 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * SubscriptionService 单测（mock mapper，只测 filter 契约与幂等编排；SQL 语义归 T10-8 真库 IT）：
- * ① 10604 校验矩阵（SUBSCRIPTION_DESIGN §2.2：未知键/类型错/列表>100/keyword>64；JSON 边界在
+ * ① 10604 校验矩阵（未知键/类型错/列表>100/keyword>64；JSON 边界在
  *    Controller 反序列化层——非对象/非法 JSON 进不了 normalize 的 Map）；
- * ② 规范化幂等（键排序、列表去重排序、去空值、数值↔字符串字面量归一 v1.1；
+ * ② 规范化幂等（键排序、列表去重排序、去空值、数值↔字符串字面量归一；
  *    <b>显式 include_revoked=true 与缺省等价收敛</b>——业务口径「语义缺省不落键」，'{}' 与
  *    '{"include_revoked":true}' 同 hash，javadoc 明示）；
  * ③ filter_hash = sha256(规范形 JSON)（防重复订阅键 §2.2）；
@@ -99,7 +99,7 @@ class SubscriptionServiceTest {
     @MethodSource("invalidFilters")
     void filterInvalidMatrix(String label, String filterJson) {
         assertThatThrownBy(() -> SubscriptionFilter.normalize(mapOf(filterJson)))
-                .as("契约 %s：filter=%s 必须被 10604 拒绝（SUBSCRIPTION_DESIGN §2.2 键集与类型）", label, filterJson)
+                .as("契约 %s：filter=%s 必须被 10604 拒绝（键集与类型）", label, filterJson)
                 .isInstanceOfSatisfying(ApiException.class, e ->
                         assertThat(e.getCode()).as("未知键/类型错/超限 → 10604").isEqualTo(10604));
     }

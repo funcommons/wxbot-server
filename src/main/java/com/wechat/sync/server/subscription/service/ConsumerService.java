@@ -21,7 +21,7 @@ import java.time.OffsetDateTime;
 import java.util.Base64;
 
 /**
- * 消费者 CRUD（SUBSCRIPTION_DESIGN §2.1）：凭据哈希入库、明文只此一次。
+ * 消费者 CRUD：凭据哈希入库、明文只此一次。
  *
  * <p>凭据生成：{@link SecureRandom} 32 字节 → base64url（43 字符，同 reg-code 熵口径 256 位），
  * POLL 令牌前缀 {@code wxc_} / WEBHOOK 密钥前缀 {@code wcs_}；sha256 入库（{@code token_hash}/

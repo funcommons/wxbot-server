@@ -8,7 +8,7 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_consumer 行：外部消费系统的身份 + 凭据（SUBSCRIPTION_DESIGN §2.1）。
+ * wx_consumer 行：外部消费系统的身份 + 凭据。
  *
  * <p>POLL Bearer 令牌与 WEBHOOK HMAC 密钥**均 sha256 哈希入库**（明文只在创建响应中出现一次，
  * {@code wx_account.api_key_hash} / {@code wx_reg_code.code_hash} 先例）；二者独立——

@@ -11,7 +11,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * wx_subscription_delivery Mapper：投递队列的带状态条件 SQL（SUBSCRIPTION_DESIGN §3.2/§4/§5.3/§6）。
+ * wx_subscription_delivery Mapper：投递队列的带状态条件 SQL（§4/§5.3/§6）。
  *
  * <p>队列原语与 wx_task 同款（v1.1 教训全数继承）：认领走 {@code FOR UPDATE SKIP LOCKED}
  * 子查询 + UPDATE…RETURNING；所有汇报类 UPDATE 带 {@code lease_id + status='DISPATCHED'}
@@ -23,7 +23,7 @@ import java.util.List;
 public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionDeliveryEntity> {
 
     /**
-     * WEBHOOK dispatcher 原子认领（§5.3 v1.1 逐字）：只认投 {@code delivery_mode='WEBHOOK'} 行
+     * WEBHOOK dispatcher 原子认领：只认投 {@code delivery_mode='WEBHOOK'} 行
      * （POLL 行只由消费者拉取，两形互斥）；同订阅在飞上限门
      * {@code CASE WHEN STRICT_FIFO THEN 1 ELSE :perSubInflight}——单飞窗口与共享池公平性
      * 一条 SQL 两档语义（挂死消费者至多占 perSubInflight 席，不 HOL 饿死其它订阅）。
@@ -219,7 +219,7 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
     int sweepExpiredLeases();
 
     /**
-     * 漏匹配补扫入队（§3.2 v1.1 逐字，兜底保险带）：扫 (高水位, now()-窗口] 的新消息 × 全部
+     * 漏匹配补扫入队（兜底保险带）：扫 (高水位, now()-窗口] 的新消息 × 全部
      * enabled 订阅，命中即插 PENDING 行；filter 各键与 ingest 内存匹配器同语义（键之间 AND、
      * 数组值 = ANY 精确、keyword 子串、include_revoked 缺省 true）。两点设计要点：
      * ① **账号条件必须 EXISTS wx_message_source_rel**——wx_message 不带 account 维度（跨账号
@@ -380,7 +380,7 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
     int requeueDeadRows(@Param("subscriptionId") long subscriptionId);
 
     /**
-     * 跳过（§4 v1.2.1 队列丢弃，类 MQ 的 discard）：PENDING → SKIPPED（终态，不再投递）。
+     * 跳过（v1.2.1 队列丢弃，类 MQ 的 discard）：PENDING → SKIPPED（终态，不再投递）。
      * 只动队列里的投递行，原消息（wx_message）不动——订阅表存的是「投递意图」，不是数据本体。
      * 仅 PENDING 可跳（DISPATCHED 在飞、终态已是历史）→ 0 行命中由服务层按当前态定性 10402；
      * error 落 {@code skipped by admin} 供审计，response_code 清空；next_attempt_at 列 NOT NULL，保留原值
@@ -395,7 +395,7 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
     int skipPending(@Param("id") long id);
 
     /**
-     * 清队（§4 v1.2.1，类 MQ 的 purge queue）：整订阅 PENDING → SKIPPED。原消息不动。
+     * 清队（v1.2.1，类 MQ 的 purge queue）：整订阅 PENDING → SKIPPED。原消息不动。
      * 只对 PENDING 生效（在飞 / 终态不动）；返回跳过行数。归属校验在服务层。
      */
     @Update("""
@@ -407,7 +407,7 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
     int skipAllPendingRows(@Param("subscriptionId") long subscriptionId);
 
     /**
-     * 删除订阅的级联清队（§6.6.8 v1.2.1）：软删订阅时把它的全部 PENDING 一次置 SKIPPED，error 标注
+     * 删除订阅的级联清队（§6.6.8，v1.2.1）：软删订阅时把它的全部 PENDING 一次置 SKIPPED，error 标注
      * 订阅已删除（与「skipped by admin」区分来源）。行保留（账本只增不删），只是不留永远不会再被
      * 认领的假积压（认领查询全部带 {@code s.is_deleted = 0}，已删订阅的 PENDING 原本永远停在原地）。
      * 历史终态行不动。
@@ -421,7 +421,7 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
     int skipPendingOfDeletedSubscription(@Param("subscriptionId") long subscriptionId);
 
     /**
-     * 误投重投 / 重订阅（§4 v1.1 救济，v1.2.1 扩到 SKIPPED）：DELIVERED / SKIPPED → PENDING
+     * 误投重投 / 重订阅（救济，v1.2.1 扩到 SKIPPED）：DELIVERED / SKIPPED → PENDING
      * （attempts <b>续算不清零</b>、立即到期、error 清空）——DELIVERED 覆盖「服务端已标成功但
      * 消费方声称未收到」的对账场景，SKIPPED 覆盖「跳过错了要重新入队」。DEAD 走 requeue_dead
      * （attempts 清零重算）；PENDING/DISPATCHED 10402（服务层判定）；终态 lease_id 清空（同上口径）。
@@ -449,7 +449,7 @@ public interface WxSubscriptionDeliveryMapper extends BaseMapper<WxSubscriptionD
                          @Param("cap") int cap);
 
     /**
-     * 队列积压统计 · 按订阅分组的计数（§4 v1.2.1 队列监控）：全部未软删订阅各一行（含 0 投递的，
+     * 队列积压统计 · 按订阅分组的计数（v1.2.1 队列监控）：全部未软删订阅各一行（含 0 投递的，
      * LEFT JOIN 补零），按 PENDING 降序——积压最多的订阅排最前。filters 全部可选（null = 不过滤）。
      * 结果映射 {@link DeliveryStatsRow}（列别名即字段名，驼峰直配）。
      */

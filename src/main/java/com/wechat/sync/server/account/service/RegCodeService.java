@@ -30,7 +30,7 @@ import java.util.HexFormat;
 import java.util.regex.Pattern;
 
 /**
- * 一次性注册码（TASK_DISPATCH §2.1）：签发 / 列表 / 作废 / 自助注册消费。
+ * 一次性注册码：签发 / 列表 / 作废 / 自助注册消费。
  *
  * <p>明文码只在 {@link #issue} 响应出现一次，库只存 {@code sha256(code_hash)}；
  * 部分唯一索引 {@code uk_wx_reg_code_hash}（is_deleted=0）保证软删后同哈希可再签。
@@ -49,13 +49,13 @@ public class RegCodeService {
     /** 随机字节数：32 字节 → 43 位 base64url，256 位熵，在线爆破（6/min 配额下）不可行 */
     private static final int RANDOM_BYTES = 32;
 
-    /** expires_hours 缺省：24h（TASK_DISPATCH §2.1） */
+    /** expires_hours 缺省：24h */
     private static final int DEFAULT_EXPIRES_HOURS = 24;
 
     /** 哈希撞 uk 的重试上限（256 位随机撞哈希概率可忽略，防御性上限） */
     private static final int HASH_RETRY_MAX = 5;
 
-    /** account 是本地数据目录名（WeChatDB 定位键），服务端只做格式闸门（TASK_DISPATCH §2.1） */
+    /** account 是本地数据目录名（WeChatDB 定位键），服务端只做格式闸门 */
     private static final Pattern ACCOUNT_FORMAT = Pattern.compile("^[A-Za-z0-9_@.\\-]{1,64}$");
 
     private static final int DELETED = 1;
@@ -139,7 +139,7 @@ public class RegCodeService {
     }
 
     /**
-     * 自助注册（TASK_DISPATCH §2.1 v1.1 流程，事务整体）：
+     * 自助注册（v1.1 流程，事务整体）：
      * account 格式闸门 → 注册码三重校验（存在/未消费/未过期/预绑定匹配）→
      * 建号（复用 {@link AccountService#register}，撞已注册 → 10401）→ 补 hostname/client_version →
      * 条件消费打点。

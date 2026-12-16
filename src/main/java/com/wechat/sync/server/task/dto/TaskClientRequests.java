@@ -3,7 +3,7 @@ package com.wechat.sync.server.task.dto;
 import jakarta.validation.constraints.NotBlank;
 
 /**
- * client 任务汇报入参集合（TASK_DISPATCH §6）。字段驼峰，线上由 framework4j-web 全局转
+ * client 任务汇报入参集合。字段驼峰，线上由 framework4j-web 全局转
  * snake_case。三个薄 record 集中一个文件（QueryVOs 先例：单文件徒增噪音）；认领入参在
  * {@code msg.pull.PullRequest}。
  */

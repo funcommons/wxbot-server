@@ -8,7 +8,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 
 /**
- * admin 任务/历史/计划列表 VO 集合（TASK_DISPATCH §6）。实体直出、诊断字段全带
+ * admin 任务/历史/计划列表 VO 集合。实体直出、诊断字段全带
  * （lease_id / last_error 是 §2.3 排障口径的一部分）；字段驼峰，线上全局转 snake_case，
  * Long → String 由框架统一处理（TaskClaimVO 同口径）；{@code payload} / {@code result} 是
  * JSONB 文本，回执里按归一化 7 还原成 JSON 对象（{@code MessageCodec}）。

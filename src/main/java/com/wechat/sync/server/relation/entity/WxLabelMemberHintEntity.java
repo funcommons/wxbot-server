@@ -8,9 +8,9 @@ import lombok.Data;
 import java.time.OffsetDateTime;
 
 /**
- * wx_label_member_hint 行：无法唯一映射到联系人的标签成员线索（API_DESIGN §4.1 label_members）。
+ * wx_label_member_hint 行：无法唯一映射到联系人的标签成员线索（label_members）。
  *
- * <p>仅留痕（DB_DESIGN §7）：{@code member_username} 能唯一命中 wx_contact 的成员关系直接落
+ * <p>仅留痕：{@code member_username} 能唯一命中 wx_contact 的成员关系直接落
  * {@code wx_contact.tag_ids}，<strong>不进本表</strong>；映射不了才 upsert，{@code is_ambiguous} 置位。
  * 无 updated_at，upsert 保留 id / created_at。
  */
