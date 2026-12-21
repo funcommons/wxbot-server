@@ -302,7 +302,7 @@ onUnmounted(() => {
   padding: 0; border: 0; background: none; font: inherit; text-align: left; cursor: pointer;
   color: var(--app-primary-text); }
 .link-cell:hover { text-decoration: underline; }
-.link-cell:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; border-radius: 2px; }
+.link-cell:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; border-radius: var(--app-radius-xs); }
 /* 触控设备上把它撑到热区大小（短的会话 ID 不到 44px 宽） */
 @media (pointer: coarse) { .link-cell { min-width: 44px; min-height: 44px; } }
 .load-more { display: flex; justify-content: center; margin-top: 12px; }

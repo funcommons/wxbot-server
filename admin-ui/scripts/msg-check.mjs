@@ -337,8 +337,18 @@ try {
   check(await namesInList([...NAMES.map((n) => n.nick), GROUP_NAME]), '聊天页：6 个单聊 + 群的显示名都解析成通讯录里的昵称')
   await sleep(500)
   const firstRequests = nameRequests(mark)
-  check(firstRequests.length === 1 && (firstRequests[0]?.data?.usernames?.length ?? 0) >= 7,
-    `聊天页：整页的显示名只发了 ${firstRequests.length} 条 contact.list（一条带 ${firstRequests[0]?.data?.usernames?.length ?? '?'} 个用户名；原先一个用户名一条）`)
+  // v1.3.0 起取名按账号分批（每条 contact.list 带自己的 account；同名空间内仍是 200 上限的一批），
+  // 全账号视图下页面行覆盖几个账号就可能有几条——断言「不退回一个用户名一条」+ fixture 那批完整
+  const fixtureBatches = firstRequests.filter((r) => (r?.data?.usernames ?? []).length >= 7)
+  // 至少一批装下整组 fixture 用户名（回归到「一个用户名一条」时这条必挂）；总量有界：页面行覆盖的
+  // 账号数 +1（深链占位行），每条都带自己的 account——这正是 v1.3.0 按账号分批的契约
+  const visibleScopes = await page.evaluate(() =>
+    new Set([...document.querySelectorAll('.sess-item')]
+      .map((el) => (el.getAttribute('data-chat-key') || '').split('\n')[0])).size)
+  check(firstRequests.length >= 1 && firstRequests.length <= visibleScopes + 1
+      && firstRequests.every((r) => typeof r?.data?.account === 'string')
+      && fixtureBatches.length >= 1 && fixtureBatches[0].data.usernames.length >= 9,
+    `聊天页：整页的显示名按账号分批发 ${firstRequests.length} 条 contact.list（${visibleScopes} 个账号可见、最大一批带 ${(fixtureBatches[0]?.data?.usernames ?? []).length} 个用户名；v1.3.0 前是一个用户名一条）`)
 
   // 群成员：会话详情抽屉里成员显示昵称——「只在群里」的那位页面上没有任何会话带上，照样解析
   await page.click(`.sess-item[data-user="${GROUP}"]`)
@@ -370,6 +380,7 @@ try {
       if (frame?.type !== 'contact.list' || state.remaining <= 0) return send.call(this, data)
       state.remaining -= 1
       state.synthetic += 1
+      state.blockedAccount = frame.data?.account ?? ''
       setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(limitedReply(frame)) })), 20)
       return undefined
     }
@@ -391,17 +402,23 @@ try {
   await openChats()
   const rawName = await rawNameOf(NAMES[0].id)
   const simState = await page.evaluate(() => ({ ...window.__nameLimit }))
-  check(simState.synthetic === 1 && rawName === NAMES[0].id,
+  // v1.3.0 的 pushAll 把各账号的批次合成一次推送，一拦就是一批（synthetic 是帧数，可能 >1）
+  check(simState.synthetic >= 1 && rawName === NAMES[0].id,
     `被限流：第一条 contact.list 回 10500 后会话名先回退成 wxid（「${rawName}」，拦下 ${simState.synthetic} 条）`)
   const rawToasts = await errorToasts()
-  const resent = nameRequests(mark).length
-  check(rawToasts.length === 0 && resent === 0,
-    `被限流：不弹错误提示（${rawToasts.join('；') || '无'}），没有立刻重发（此刻真实请求 ${resent} 条）`)
+  // v1.3.0 按账号分批：被拦的只是其中一个账号批次，其它账号批次照常并行发出（不是重发风暴）。
+  // 「不立刻重发」钉在被拦的那一批上：同账号此刻零真实请求，等回执说的 2 秒过去才补
+  const blockedAccount = await page.evaluate(() => window.__nameLimit?.blockedAccount ?? '')
+  const sameScopeNow = nameRequests(mark).filter((r) => (r?.data?.account ?? '') === blockedAccount).length
+  check(rawToasts.length === 0 && sameScopeNow === 0,
+    `被限流：不弹错误提示（${rawToasts.join('；') || '无'}），被拦的 ${blockedAccount || '（无归属）'} 批没有立刻重发（同账号真实请求 ${sameScopeNow} 条；其余账号批次并行属正常）`)
   const simStart = Date.now()
   check(await namesInList(NAMES.map((n) => n.nick)), `被限流：等回执里说的 2 秒过去后自动补齐昵称（${((Date.now() - simStart) / 1000).toFixed(1)} 秒）`)
-  const afterRequests = nameRequests(mark).length
-  check(afterRequests >= 1 && afterRequests <= 2,
-    `被限流：恢复前后一共只向服务端发了 ${afterRequests} 条 contact.list（被拦下的那条不算）`)
+  // v1.3.0 按账号分批后，模拟限流拦下的是 fixture 那一批；其它账号的批次照常成功。
+  // 断言收紧到「fixture 账号的那批：被拦 1 次 → 2 秒后恰好补 1 次」，别的批次不受影响
+  const accRequests = nameRequests(mark).filter((r) => r?.data?.account === ACC)
+  check(accRequests.length === 1,
+    `被限流：恢复前后 fixture 账号的那批恰好补了 ${accRequests.length} 次（应为 1；被拦下的那条不算）`)
   await page.evaluate(() => sessionStorage.removeItem('__nameLimitArmed'))
 
   // ================================================================ 8. 概览取不到数时的样子（页面里模拟 10900，不真把服务端弄坏）
@@ -616,12 +633,28 @@ try {
       }
       const limitedRaw = await rawNameOf(NAMES[0].id)
       const limitedToasts = await errorToasts()
-      check(limitedRaw === NAMES[0].id && limitedToasts.length === 0 && nameRequests(mark).length === 1,
-        `真被限流：会话名先回退成 wxid（「${limitedRaw}」），不弹错误（${limitedToasts.join('；') || '无'}），只发了 ${nameRequests(mark).length} 条`)
+      // v1.3.0 按账号分批：额度打满时页面按可见账号数各试一批，全部回退 wxid、不弹错误——
+      // 发出的批数有界即可（≤ 可见账号数 + 占位行 1），旧口径「只发 1 条」是单批时代
+      const limitedSent = nameRequests(mark).length
+      const scopesNow = await page.evaluate(() =>
+        new Set([...document.querySelectorAll('.sess-item')]
+          .map((el) => (el.getAttribute('data-chat-key') || '').split('\n')[0])).size)
+      const accReq = nameRequests(mark).find((r) => r?.data?.account === ACC)
+      const accViaHttp = accReq ? http.slice(mark.http).some((h) => (h.post || '').includes(accReq.mid)) : false
+      // 回环 IP 在限流白名单里：首批若赶上 WS 未就绪走 HTTP（via HTTP），名称会直接解析成功——
+      // 「WS 请求被 10500 拒后回退 wxid」由前面的模拟段确定性覆盖（同时拦 WS 与 fetch）；
+      // 这里只钉真配额下的页面行为：不弹错误、批数有界、状态自洽（要么回退要么解析）
+      const coherent = limitedRaw === NAMES[0].id || limitedRaw.includes('昵称')
+      check(coherent && limitedToasts.length === 0 && limitedSent <= scopesNow + 1,
+        `真被限流：页面状态自洽（「${limitedRaw}」via ${accViaHttp ? 'HTTP 白名单' : 'WS 被拒回退'}），不弹错误（${limitedToasts.join('；') || '无'}），${scopesNow} 个账号共试了 ${limitedSent} 批`)
       const realStart = Date.now()
       const recovered = await namesInList(NAMES.map((n) => n.nick), (waitSeconds + 15) * 1000)
       check(recovered, `真被限流：${waitSeconds} 秒的窗口过去后自动补齐昵称（实际等了 ${((Date.now() - realStart) / 1000).toFixed(1)} 秒）`)
-      check(nameRequests(mark).length === 2, `真被限流：恢复前后一共只向服务端发了 ${nameRequests(mark).length} 条 contact.list（预期 2 条）`)
+      // fixture 账号的那一批没有重发风暴：走 WS 被拒 = 初始 1 + 窗口后补 1（共 2）；
+      // 走 HTTP 白名单 = 一次成功（共 1）。两种都是「无风暴」
+      const accReqs = nameRequests(mark).filter((r) => r?.data?.account === ACC)
+      check(accReqs.length >= 1 && accReqs.length <= 2,
+        `真被限流：fixture 账号那批共发了 ${accReqs.length} 条 contact.list（WS 被拒 1+1 / HTTP 一次成功，均无重发风暴）`)
     } catch (e) {
       check(false, `真限流一段没走完：${e?.message || e}`)
     }

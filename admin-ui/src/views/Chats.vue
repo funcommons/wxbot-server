@@ -430,6 +430,13 @@ function setRows(list: ChatRowVO[]) {
     const key = scopedKey(rowAccount(r), r.username)
     if (r.display_name && !rowNames.value[key]) rowNames.value[key] = r.display_name
   }
+  // 深链 /chats?chat=X（不带 account）会先合成一行「无归属」占位并选中它；随后的刷新里
+  // 真实行（带账号）会把它替换掉——选中必须跟着迁到那一行，否则 .active 消失、发送归属变空。
+  // 同名会话在多个账号都出现时归属有歧义，保持原样（此时深链应带 account 参数）。
+  if (activeChat.value && !list.some((r) => selectionKey(r) === activeKey.value)) {
+    const hit = list.filter((r) => r.username === activeChat.value)
+    if (hit.length === 1) activeAccount.value = rowAccount(hit[0])
+  }
 }
 
 function dispAt(u?: string | null, scope = currentNameScope()): string {
@@ -1341,7 +1348,7 @@ watch(() => route.fullPath, () => {
 .quote-title { font-size: 13px; font-weight: 600; }
 .quote-ref { margin-top: 6px; max-width: 100%; box-sizing: border-box; padding: 5px 8px;
   background: color-mix(in srgb, var(--app-text-quaternary) 18%, transparent);
-  border-left: 3px solid var(--app-text-quaternary); border-radius: 2px;
+  border-left: 3px solid var(--app-text-quaternary); border-radius: var(--app-radius-xs);
   font-size: 11px; color: var(--app-text-secondary);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link-title { font-size: 13px; font-weight: 600; }
@@ -1349,7 +1356,7 @@ watch(() => route.fullPath, () => {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .file-card { display: flex; align-items: center; gap: 10px; min-width: 190px; }
 .file-ico { flex: none; width: 36px; height: 36px; box-sizing: border-box;
-  border-radius: var(--app-radius-sm); background: var(--app-color-info); color: #fff;
+  border-radius: var(--app-radius-sm); background: var(--app-color-info); color: var(--app-on-primary, #fff);
   font-size: 10px; display: flex; align-items: center; justify-content: center;
   word-break: break-all; padding: 3px; overflow: hidden; }
 .file-info { min-width: 0; display: flex; flex-direction: column; gap: 3px; }

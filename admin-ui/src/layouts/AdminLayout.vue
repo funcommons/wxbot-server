@@ -241,7 +241,7 @@ function onLogout() {
    可点的几件东西撑到触控热区（≥44px），退出只留图标 */
 .is-mobile :deep(.fc-header__hamburger .ri-menu-line) { display: block; position: relative; width: 18px; height: 14px; }
 .is-mobile :deep(.fc-header__hamburger .ri-menu-line::before) {
-  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; border-radius: 2px;
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; border-radius: var(--app-radius-xs);
   background: currentColor; box-shadow: 0 6px 0 currentColor, 0 12px 0 currentColor;
 }
 /* 实时通道徽标是个按钮（点了重连）：触控设备上撑到 44×44（平板、手机横屏上它也在顶栏里） */
